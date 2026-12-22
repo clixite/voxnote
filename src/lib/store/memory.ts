@@ -170,6 +170,7 @@ export function createMemoryNoteStore(
         durationMs: input.durationMs,
         status: "local",
         attempts: 0,
+        ...(input.silent ? { silent: true } : {}),
         insertedAt: nextInsertedAt(),
       };
       segments.set(stored.id, stored);

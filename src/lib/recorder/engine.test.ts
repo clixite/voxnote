@@ -1,6 +1,8 @@
 import { RECORDER_SEGMENT_MS } from "@/types/notes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createMemoryNoteStore } from "@/lib/store/memory";
+
 import { InvalidRecorderTransitionError } from "./machine";
 import { RecorderEngine, type RecorderEngineOptions } from "./engine";
 import {
@@ -51,6 +53,24 @@ describe("RecorderEngine", () => {
     }
     expect(engine.getSnapshot().state).toBe("recording");
     expect(engine.getSnapshot().segmentCount).toBe(6);
+  });
+
+  it("crée un segment muet en une seule écriture, déjà marqué", async () => {
+    const store = createMemoryNoteStore();
+    const note = await store.createNote({ lang: "fr" });
+    const updateSpy = vi.spyOn(store, "updateSegment");
+    const { engine } = await setup({
+      store,
+      noteId: note.id,
+      segmentMs: 1000,
+      activity: { begin: () => {}, isSilent: () => true } as unknown as RecorderEngineOptions["activity"],
+    });
+    await engine.start();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect((await store.listSegments(note.id))[0]?.silent).toBe(true);
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(engine.getSnapshot().silentSegmentCount).toBe(1);
   });
 
   it("persiste chaque segment AVANT que le cycle suivant ne démarre", async () => {

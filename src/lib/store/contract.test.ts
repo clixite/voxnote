@@ -200,6 +200,22 @@ describe.each(implementations)("NoteStore — %s", (_name, createStore) => {
     ).resolves.toBeDefined();
   });
 
+  it("appendSegment persiste `silent` dès la création", async () => {
+    const store = createStore();
+    const note = await store.createNote({ lang: "fr" });
+    const base = { noteId: note.id, blob: new Blob(["a"]), mimeType: "audio/webm", durationMs: 1 };
+
+    const muted = await store.appendSegment({ ...base, seq: 0, silent: true });
+    await store.appendSegment({ ...base, seq: 1, silent: false });
+    await store.appendSegment({ ...base, seq: 2 });
+
+    expect(muted.silent).toBe(true);
+    const segments = await store.listSegments(note.id);
+    expect(segments.map((s) => Boolean(s.silent))).toEqual([true, false, false]);
+    const pending = await store.listPendingSegments();
+    expect(pending.find((s) => s.id === muted.id)?.silent).toBe(true);
+  });
+
   it("listSegments d'une note inexistante renvoie une liste vide", async () => {
     const store = createStore();
     await expect(store.listSegments("absente")).resolves.toEqual([]);

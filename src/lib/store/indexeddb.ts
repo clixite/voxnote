@@ -240,6 +240,7 @@ export function createIndexedDbNoteStore(
         durationMs: input.durationMs,
         status: "local",
         attempts: 0,
+        ...(input.silent ? { silent: true } : {}),
         insertedAt: nextInsertedAt(),
       };
       try {

@@ -418,8 +418,8 @@ export class RecorderEngine {
     // Peut lever `storageFullError()` après plusieurs essais : le blob assemblé
     // ci-dessus n'est référencé que par cette variable locale et par
     // `this.cycleChunks`, qui n'est vidé qu'après le `return` ci-dessous.
-    const segmentId = await this.persistSegment(seq, blob, durationMs);
-    if (silent) await this.markSilent(segmentId);
+    await this.persistSegment(seq, blob, durationMs, silent);
+    if (silent) this.silentCount += 1;
 
     this.currentRecorder = undefined;
     this.cycleChunks = [];
@@ -450,17 +450,23 @@ export class RecorderEngine {
    *   transitoire : quelques essais immédiats (`PERSIST_MAX_ATTEMPTS`) avant
    *   d'abandonner sur `storageFullError()`, générique et actionnable.
    */
-  private async persistSegment(seq: number, blob: Blob, durationMs: number): Promise<string> {
+  private async persistSegment(
+    seq: number,
+    blob: Blob,
+    durationMs: number,
+    silent: boolean,
+  ): Promise<void> {
     for (let attempt = 1; attempt <= PERSIST_MAX_ATTEMPTS; attempt += 1) {
       try {
-        const segment = await this.store.appendSegment({
+        await this.store.appendSegment({
           noteId: this.noteId,
           seq,
           blob,
           mimeType: this.mimeType!,
           durationMs,
+          silent,
         });
-        return segment.id;
+        return;
       } catch (rawError) {
         const fatal = nonRetryableStoreError(rawError);
         if (fatal) throw fatal;
@@ -469,20 +475,6 @@ export class RecorderEngine {
       }
     }
     throw storageFullError();
-  }
-
-  /**
-   * Écrit avant tout `emit()`, donc avant que l'écran ne réveille la file. Un
-   * échec laisse le segment non marqué : il sera transcrit, ce qui est le
-   * défaut sans risque.
-   */
-  private async markSilent(segmentId: string): Promise<void> {
-    try {
-      await this.store.updateSegment(segmentId, { silent: true });
-      this.silentCount += 1;
-    } catch {
-      // Voir ci-dessus.
-    }
   }
 
   private stopRecorderAndFlush(recorder: MediaRecorder): Promise<void> {
