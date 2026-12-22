@@ -13,7 +13,11 @@
  * Avant tout cela, les envois de la note sont annulés et ATTENDUS : un envoi
  * encore en vol pendant le `DELETE` déposerait ensuite un blob que le serveur
  * n'a pas listé, donc de l'audio orphelin.
+ *
+ * Une fois le serveur confirmé, la suppression est acquise : les envois ne sont
+ * plus jamais relancés, et un nouvel essai ne fait que le nettoyage local.
  */
+import { forgetServerDeleted, listServerDeleted, markServerDeleted } from "@/components/pendingCleanup";
 import { clearDraft } from "@/components/transcript/draftJournal";
 import { cancelNoteUploads, restoreNoteUploads } from "@/hooks/useUploadQueue";
 import type { ApiErrorBody } from "@/types/api";
@@ -25,6 +29,33 @@ const NETWORK_ERROR_MESSAGE =
   "Impossible de contacter le serveur pour supprimer cette note. Vérifie ta connexion, puis réessaie.";
 const GENERIC_ERROR_MESSAGE =
   "Impossible de supprimer cette note pour le moment. Réessaie dans un instant.";
+const UPLOAD_STUCK_MESSAGE =
+  "Un envoi audio de cette note ne se termine pas, le réseau est sans doute trop lent. Réessaie quand la connexion sera meilleure.";
+const LOCAL_CLEANUP_MESSAGE =
+  "L'audio a bien été supprimé du serveur, mais la copie sur cet appareil n'a pas pu être effacée. Réessaie pour terminer le nettoyage.";
+
+/** La demande de jeton d'envoi n'est pas interruptible : on n'attend pas indéfiniment. */
+export const CANCEL_UPLOADS_TIMEOUT_MS = 30_000;
+
+/** Le serveur a supprimé l'audio, seul l'effacement sur l'appareil reste à faire. */
+export class LocalCleanupError extends Error {
+  constructor() {
+    super(LOCAL_CLEANUP_MESSAGE);
+    this.name = "LocalCleanupError";
+  }
+}
+
+async function cancelUploadsWithin(noteId: string, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(UPLOAD_STUCK_MESSAGE)), timeoutMs);
+  });
+  try {
+    await Promise.race([cancelNoteUploads(noteId), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Fabrique la fonction de suppression réelle, liée à un `NoteStore` donné.
@@ -32,7 +63,7 @@ const GENERIC_ERROR_MESSAGE =
  * `getUserMedia` dans `useRecorder`) ; en production c'est `fetch` global.
  */
 export function createDeleteNote(store: NoteStore, fetchImpl: typeof fetch = fetch): DeleteNoteFn {
-  async function deleteEverywhere(noteId: string): Promise<void> {
+  async function deleteOnServer(noteId: string): Promise<void> {
     let response: Response;
     try {
       response = await fetchImpl(`/api/notes/${noteId}`, { method: "DELETE" });
@@ -50,22 +81,32 @@ export function createDeleteNote(store: NoteStore, fetchImpl: typeof fetch = fet
       }
       throw new Error(message);
     }
-
-    // Atteint seulement si le serveur a confirmé la suppression de l'audio.
-    await store.deleteNote(noteId);
-    // RGPD : le brouillon de secours contient lui aussi le texte.
-    clearDraft(noteId);
   }
 
   return async function deleteNote(noteId: string): Promise<void> {
-    // Peut durer quelques secondes : la demande de jeton en vol n'est pas interruptible.
-    await cancelNoteUploads(noteId);
-    try {
-      await deleteEverywhere(noteId);
-    } catch (error) {
-      // Sans ça, la note resterait bloquée hors de la file jusqu'au rechargement.
-      restoreNoteUploads(noteId);
-      throw error;
+    if (listServerDeleted().includes(noteId)) {
+      // Nouvel essai après un échec local : on maintient seulement le blocage.
+      void cancelNoteUploads(noteId);
+    } else {
+      try {
+        await cancelUploadsWithin(noteId, CANCEL_UPLOADS_TIMEOUT_MS);
+        await deleteOnServer(noteId);
+      } catch (error) {
+        // Sans ça, la note resterait bloquée hors de la file jusqu'au rechargement.
+        restoreNoteUploads(noteId);
+        throw error;
+      }
+      markServerDeleted(noteId);
     }
+
+    // RGPD : le brouillon de secours contient lui aussi le texte.
+    clearDraft(noteId);
+    try {
+      await store.deleteNote(noteId);
+    } catch {
+      // Le détail technique (en anglais) n'aiderait personne à l'écran.
+      throw new LocalCleanupError();
+    }
+    forgetServerDeleted(noteId);
   };
 }

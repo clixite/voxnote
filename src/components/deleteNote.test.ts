@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createFakeNoteStore } from "@/lib/recorder/test-utils";
 
-import { createDeleteNote } from "./deleteNote";
+import { CANCEL_UPLOADS_TIMEOUT_MS, createDeleteNote, LocalCleanupError } from "./deleteNote";
+import { listServerDeleted } from "./pendingCleanup";
 
 const uploads = vi.hoisted(() => ({
   cancelNoteUploads: vi.fn<(noteId: string) => Promise<void>>(),
@@ -117,6 +118,54 @@ describe("createDeleteNote", () => {
     })) as unknown as typeof fetch;
 
     await expect(createDeleteNote(store, fetchImpl)(note.id)).rejects.toThrow(/réessaie/i);
+    expect(await store.getNote(note.id)).toBeDefined();
+  });
+
+  it("après un DELETE réussi, un échec local ne relance aucun envoi", async () => {
+    const store = createFakeNoteStore();
+    const note = await store.createNote({ lang: "fr" });
+    vi.spyOn(store, "deleteNote").mockRejectedValueOnce(
+      new Error("Connection to Indexed Database server lost"),
+    );
+    const fetchImpl = vi.fn(async () => jsonResponse(200, { deletedBlobs: 5 }));
+    const deleteNote = createDeleteNote(store, fetchImpl as unknown as typeof fetch);
+
+    const failure = await deleteNote(note.id).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(LocalCleanupError);
+    expect((failure as Error).message).toMatch(/bien été supprimé du serveur/);
+    expect((failure as Error).message).not.toMatch(/Indexed Database/);
+    expect(uploads.restoreNoteUploads).not.toHaveBeenCalled();
+    expect(listServerDeleted()).toContain(note.id);
+
+    // Nouvel essai, y compris depuis une nouvelle instance : local seulement.
+    await createDeleteNote(store, fetchImpl as unknown as typeof fetch)(note.id);
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(await store.getNote(note.id)).toBeUndefined();
+    expect(uploads.restoreNoteUploads).not.toHaveBeenCalled();
+    expect(listServerDeleted()).not.toContain(note.id);
+  });
+
+  it("abandonne sans DELETE si un envoi en cours ne se termine jamais", async () => {
+    const store = createFakeNoteStore();
+    const note = await store.createNote({ lang: "fr" });
+    uploads.cancelNoteUploads.mockReturnValue(new Promise<void>(() => {}));
+    const fetchImpl = vi.fn(async () => jsonResponse(200, { deletedBlobs: 1 }));
+
+    vi.useFakeTimers();
+    try {
+      const rejection = expect(
+        createDeleteNote(store, fetchImpl as unknown as typeof fetch)(note.id),
+      ).rejects.toThrow(/ne se termine pas/);
+      await vi.advanceTimersByTimeAsync(CANCEL_UPLOADS_TIMEOUT_MS);
+      await rejection;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(uploads.restoreNoteUploads).toHaveBeenCalledWith(note.id);
     expect(await store.getNote(note.id)).toBeDefined();
   });
 });

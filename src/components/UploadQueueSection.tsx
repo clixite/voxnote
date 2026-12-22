@@ -29,7 +29,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { useUploadQueue, type UseUploadQueueResult, type WindowOnlineLike } from "@/hooks/useUploadQueue";
+import { cancelNoteUploads, useUploadQueue, type UseUploadQueueResult, type WindowOnlineLike } from "@/hooks/useUploadQueue";
 import { createIndexedDbNoteStore } from "@/lib/store/indexeddb";
 import type { TranscribeSegmentFn, UploadSegmentFn } from "@/lib/upload/queue";
 import type { NoteStore } from "@/types/notes";
@@ -42,6 +42,7 @@ import {
 } from "./activeRecordingMarker";
 import { finalizeNote } from "./finalizeNote";
 import OfflineQueueBanner from "./OfflineQueueBanner";
+import { listServerDeleted } from "./pendingCleanup";
 import UploadProgress from "./UploadProgress";
 
 /** Mêmes pages publiques que le middleware : aucune file ni lecture de notes. */
@@ -116,6 +117,9 @@ function QueueRunner({
   ...options
 }: QueueRunnerProps) {
   const [store] = useState<NoteStore>(() => injectedStore ?? createIndexedDbNoteStore());
+  // Avant le démarrage de la file : une note déjà supprimée sur le serveur mais
+  // encore présente ici (effacement local raté) ne doit jamais être renvoyée.
+  useState(() => listServerDeleted().forEach((id) => void cancelNoteUploads(id)));
   const queue = useUploadQueue({ ...options, store, noteId, paused });
 
   useEffect(() => {
