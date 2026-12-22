@@ -206,4 +206,56 @@ describe("UploadQueueProvider", () => {
     });
     await waitFor(async () => expect((await store.getNote(note.id))?.status).toBe("done"));
   });
+
+  it("garde la même file pendant une pause : un segment en vol n'est pas retraité", async () => {
+    const store = createMemoryNoteStore();
+    const note = await seedPendingNote(store);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const transport = fakeTransport();
+    transport.transcribeSegment.mockImplementation(async () => {
+      await gate;
+      return { text: "bonjour", provider: "groq" as const };
+    });
+    render(section(store, transport, <p>page</p>));
+    await waitFor(() => expect(transport.transcribeSegment).toHaveBeenCalledTimes(1));
+
+    act(() => otherTabRecords("ailleurs"));
+    act(() => {
+      window.localStorage.clear();
+      window.dispatchEvent(new StorageEvent("storage"));
+    });
+    await act(() => delay(30));
+    expect(transport.transcribeSegment).toHaveBeenCalledTimes(1);
+
+    act(() => release());
+    await waitFor(async () => expect((await store.getNote(note.id))?.status).toBe("done"));
+    expect(transport.transcribeSegment).toHaveBeenCalledTimes(1);
+  });
+
+  it("ne clôt les notes orphelines qu'à la reprise, pas pendant la pause", async () => {
+    const store = createMemoryNoteStore();
+    const view = render(section(store, fakeTransport(), <p>page</p>));
+    await act(() => delay(10));
+    act(() => otherTabRecords("ailleurs"));
+
+    const note = await store.createNote({ lang: "fr" });
+    await store.appendSegment({
+      noteId: note.id,
+      seq: 0,
+      blob: new Blob(["audio"]),
+      mimeType: "audio/webm",
+      durationMs: 1000,
+    });
+    navigation.pathname = "/notes";
+    view.rerender(section(store, fakeTransport(), <p>page</p>));
+    await act(() => delay(30));
+    expect((await store.getNote(note.id))?.status).toBe("recording");
+
+    act(() => {
+      window.localStorage.clear();
+      window.dispatchEvent(new StorageEvent("storage"));
+    });
+    await waitFor(async () => expect((await store.getNote(note.id))?.status).toBe("done"));
+  });
 });

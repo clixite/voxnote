@@ -8,10 +8,12 @@
  * partageraient le même `tabId`, donc les mêmes réservations de segment, et
  * transcriraient (et factureraient) deux fois le même audio.
  *
- * La file vit dans `QueueRunner`, monté seulement quand c'est sûr — les règles
- * de React interdisent un hook conditionnel, pas un composant conditionnel. Il
- * n'est monté ni sur les pages publiques, ni au rendu serveur, ni tant qu'un
- * autre onglet vivant enregistre (B2). Démonté, `queue.stop()` coupe la file.
+ * La file vit dans `QueueRunner` — les règles de React interdisent un hook
+ * conditionnel, pas un composant conditionnel. Il n'est monté ni au rendu
+ * serveur, ni avant un premier passage sur une page protégée sans autre onglet
+ * enregistreur. Il reste ensuite monté : sur une page publique ou tant qu'un
+ * autre onglet vivant enregistre (B2), la file est mise en pause. La démonter
+ * ferait retraiter (et refacturer) un segment encore en vol.
  *
  * `UploadQueueSection` ne fait qu'afficher la progression sur l'écran
  * d'enregistrement.
@@ -102,23 +104,33 @@ async function finalizeOrphanedNotes(store: NoteStore): Promise<void> {
 
 interface QueueRunnerProps extends UploadQueueOptionsProps {
   noteId: string | undefined;
+  paused: boolean;
   onChange: (queue: UseUploadQueueResult | undefined) => void;
 }
 
-function QueueRunner({ noteId, onChange, store: injectedStore, ...options }: QueueRunnerProps) {
+function QueueRunner({
+  noteId,
+  paused,
+  onChange,
+  store: injectedStore,
+  ...options
+}: QueueRunnerProps) {
   const [store] = useState<NoteStore>(() => injectedStore ?? createIndexedDbNoteStore());
-  const queue = useUploadQueue({ ...options, store, noteId });
+  const queue = useUploadQueue({ ...options, store, noteId, paused });
 
   useEffect(() => {
     onChange(queue);
   }, [queue, onChange]);
   useEffect(() => () => onChange(undefined), [onChange]);
 
+  // Jamais pendant une pause : un autre onglet est peut-être en train
+  // d'enregistrer l'une de ces notes. Rejoué à chaque reprise.
   useEffect(() => {
+    if (paused) return;
     void finalizeOrphanedNotes(store).catch(() => {
-      // Stockage indisponible : nouvel essai au prochain chargement.
+      // Stockage indisponible : nouvel essai à la prochaine reprise.
     });
-  }, [store]);
+  }, [store, paused]);
 
   return null;
 }
@@ -132,6 +144,10 @@ export function UploadQueueProvider({
   const [queue, setQueue] = useState<UseUploadQueueResult | undefined>(undefined);
   const [trackedNoteId, setTrackedNoteId] = useState<string | undefined>(undefined);
   const running = unlocked && !PUBLIC_PATHS.has(pathname);
+  // Verrou à sens unique, ajusté pendant le rendu : une fois la file créée, on
+  // la met en pause mais on ne la démonte plus.
+  const [started, setStarted] = useState(false);
+  if (running && !started) setStarted(true);
 
   const value = useMemo(
     () => ({ queue: running ? queue : undefined, setTrackedNoteId }),
@@ -140,7 +156,14 @@ export function UploadQueueProvider({
 
   return (
     <UploadQueueContext value={value}>
-      {running && <QueueRunner {...options} noteId={trackedNoteId} onChange={setQueue} />}
+      {started && (
+        <QueueRunner
+          {...options}
+          noteId={trackedNoteId}
+          paused={!running}
+          onChange={setQueue}
+        />
+      )}
       {children}
     </UploadQueueContext>
   );
