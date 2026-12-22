@@ -12,6 +12,11 @@ const PREFIX = "voxnote:note-draft:";
 /** Passages muets dont la transcription a été demandée (identifiants seulement, aucun contenu). */
 const FORCED_PREFIX = "voxnote:note-forced:";
 
+/** Clé du journal des retouches du résumé, distincte de celle du texte. */
+export function summaryDraftKey(noteId: string): string {
+  return `${noteId}:summary`;
+}
+
 export function readForced(noteId: string): string[] {
   try {
     const value: unknown = JSON.parse(window.localStorage.getItem(FORCED_PREFIX + noteId) ?? "[]");
@@ -54,7 +59,10 @@ export function clearDraft(noteId: string, savedText?: string): void {
   try {
     if (savedText !== undefined && readDraft(noteId) !== savedText) return;
     window.localStorage.removeItem(PREFIX + noteId);
-    if (savedText === undefined) writeForced(noteId, []);
+    if (savedText === undefined) {
+      window.localStorage.removeItem(PREFIX + summaryDraftKey(noteId));
+      writeForced(noteId, []);
+    }
   } catch {
     // idem
   }

@@ -11,15 +11,27 @@ export const SAVE_DEBOUNCE_MS = 500;
 
 export type SaveState = "idle" | "saving" | "saved" | "error";
 
+export interface TextEditorOptions {
+  /** Clé du journal de secours. Par défaut, celle du texte de la note. */
+  journalKey?: string;
+  /** Écriture durable, **référence stable**. Par défaut, le texte de la note. */
+  save?: (text: string) => Promise<void>;
+}
+
 /**
  * Brouillon du texte édité, persisté avec un debounce. L'écriture en attente
  * est aussi forcée quand la page est masquée, quittée ou démontée : sinon les
  * dernières frappes seraient perdues. Elle est d'abord journalisée de façon
  * synchrone (voir draftJournal.ts), pour survivre à un rechargement immédiat.
  */
-export function useNoteTextEditor(store: NoteStore, noteId: string, debounceMs: number) {
+export function useNoteTextEditor(
+  store: NoteStore,
+  noteId: string,
+  debounceMs: number,
+  { journalKey = noteId, save }: TextEditorOptions = {},
+) {
   // Saisie qu'un déchargement précédent n'a pas laissé le temps d'écrire.
-  const [restored] = useState(() => readDraft(noteId));
+  const [restored] = useState(() => readDraft(journalKey));
   const [draft, setDraft] = useState<string | null>(restored);
   const [saveState, setSaveState] = useState<SaveState>(restored === null ? "idle" : "saving");
   const pendingRef = useRef<string | null>(restored);
@@ -32,21 +44,22 @@ export function useNoteTextEditor(store: NoteStore, noteId: string, debounceMs: 
     const text = pendingRef.current;
     if (text === null) return;
     pendingRef.current = null;
-    writeDraft(noteId, text);
+    writeDraft(journalKey, text);
     chainRef.current = chainRef.current.then(async () => {
       try {
-        await store.updateNote(noteId, { text, textEdited: true });
-        clearDraft(noteId, text);
+        if (save) await save(text);
+        else await store.updateNote(noteId, { text, textEdited: true });
+        clearDraft(journalKey, text);
         setSaveState("saved");
       } catch (error) {
         // Note supprimée : son texte ne doit pas lui survivre.
-        if (error instanceof NoteNotFoundError) clearDraft(noteId);
+        if (error instanceof NoteNotFoundError) clearDraft(journalKey);
         // Gardé pour le prochain essai, sauf si une frappe plus récente l'a remplacé.
         pendingRef.current ??= text;
         setSaveState("error");
       }
     });
-  }, [store, noteId]);
+  }, [store, noteId, journalKey, save]);
 
   const edit = useCallback(
     (text: string) => {

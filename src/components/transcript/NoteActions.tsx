@@ -30,7 +30,7 @@ const COPY_ERROR_MESSAGE =
 
 const SECONDARY_BUTTON = "btn btn-secondary px-2";
 
-async function writeClipboard(text: string): Promise<boolean> {
+export async function writeClipboard(text: string): Promise<boolean> {
   if (typeof navigator.clipboard?.writeText !== "function") return false;
   try {
     await navigator.clipboard.writeText(text);

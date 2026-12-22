@@ -11,6 +11,7 @@ import CompletenessNotice from "./CompletenessNotice";
 import FailedPassages from "./FailedPassages";
 import NoteActions from "./NoteActions";
 import SilentPassages from "./SilentPassages";
+import SummaryPanel from "./SummaryPanel";
 import { displayTitle, getCompleteness, noteDetails, resolveNoteText } from "./transcript";
 import { useForcedTranscription } from "./useForcedTranscription";
 import { SAVE_DEBOUNCE_MS, useNoteTextEditor } from "./useNoteTextEditor";
@@ -156,6 +157,19 @@ export default function NoteView({
         offline={queue?.globalStatus === "offline"}
         forced={forced}
         onAppend={appendRecovered}
+      />
+
+      <SummaryPanel
+        noteId={noteId}
+        store={store}
+        lang={note.lang}
+        title={displayTitle(note)}
+        text={text}
+        recording={completeness.recording}
+        // Un texte modifié à la main ne reçoit plus rien : inutile d'attendre.
+        transcribing={completeness.pending > 0 && !textEdited}
+        missingPassages={!completeness.complete || segments.some((s) => s.silent)}
+        debounceMs={debounceMs}
       />
 
       {/* Le texte prend toute la hauteur restante : un seul grand espace de lecture. */}
