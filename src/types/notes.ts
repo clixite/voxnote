@@ -188,6 +188,25 @@ export interface NoteStore {
    * notes de la Phase 4 trierait alors sur une date figée à la création.
    */
   updateNote(id: string, patch: Partial<Omit<Note, "id">>): Promise<Note>;
+
+  /**
+   * Lit la note, laisse `decide` choisir le patch **à l'intérieur de la
+   * transaction**, puis écrit. `decide` renvoie `null` pour renoncer.
+   *
+   * `updateNote` est atomique, mais ça ne suffit pas quand la décision dépend
+   * de l'état lu : la file lit `textEdited`, puis les segments, puis écrit
+   * `text`. Une correction faite par l'utilisateur entre la lecture et
+   * l'écriture est écrasée par le texte machine — on perd du travail humain au
+   * profit d'un texte qu'il venait justement de corriger.
+   *
+   * Tout appelant qui décide d'écrire **en fonction de ce qu'il a lu** doit
+   * passer par ici : la file, la finalisation de note, et la génération de
+   * résumé.
+   */
+  updateNoteWith(
+    id: string,
+    decide: (current: Note) => Partial<Omit<Note, "id">> | null,
+  ): Promise<Note | undefined>;
   /** Supprime la note ET ses segments ET ses transcripts, atomiquement. */
   deleteNote(id: string): Promise<void>;
 
