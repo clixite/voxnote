@@ -19,7 +19,7 @@ log() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 [[ -d "$APP_DIR/.git" ]] || { echo "Dépôt absent dans $APP_DIR. Lance d'abord vps-install.sh puis clone le dépôt." >&2; exit 1; }
 
 log "Récupération de $BRANCH"
-sudo -u "$APP_USER" git -C "$APP_DIR" fetch --depth 1 origin "$BRANCH"
+sudo -u "$APP_USER" env GIT_SSH=/etc/voxnote/gitssh git -C "$APP_DIR" fetch --depth 1 origin "$BRANCH"
 sudo -u "$APP_USER" git -C "$APP_DIR" reset --hard "origin/$BRANCH"
 
 log "Dépendances"

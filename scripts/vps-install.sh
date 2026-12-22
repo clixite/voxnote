@@ -62,13 +62,21 @@ chmod 750 "$DATA_DIR" "$DATA_DIR/audio"
 
 log "Clé de déploiement GitHub"
 # Le dépôt est privé : le serveur a besoin d'une clé en lecture seule.
-SSH_DIR="$APP_DIR/.ssh"
+# Elle vit HORS de $APP_DIR : git refuse de cloner dans un dossier non vide,
+# et la placer dans $APP_DIR rendait le tout premier clone impossible.
+SSH_DIR="/etc/voxnote/ssh"
 mkdir -p "$SSH_DIR"; chmod 700 "$SSH_DIR"
 if [[ ! -f "$SSH_DIR/id_ed25519" ]]; then
   ssh-keygen -t ed25519 -N '' -C "voxnote-deploy@$DOMAIN" -f "$SSH_DIR/id_ed25519" >/dev/null
 fi
 ssh-keyscan -t ed25519 github.com > "$SSH_DIR/known_hosts" 2>/dev/null
 chown -R "$APP_USER:$APP_USER" "$SSH_DIR"
+# Pour que git trouve cette clé sans qu'elle soit dans le dossier du code.
+cat > /etc/voxnote/gitssh <<EOF
+#!/bin/sh
+exec ssh -i $SSH_DIR/id_ed25519 -o UserKnownHostsFile=$SSH_DIR/known_hosts "\$@"
+EOF
+chmod 755 /etc/voxnote/gitssh
 
 log "PostgreSQL"
 # Base et rôle dédiés, accessibles uniquement depuis le serveur lui-même.
@@ -90,6 +98,12 @@ if [[ ! -f "$ENV_FILE" ]]; then
 # Généré à l'installation. Ne jamais committer ce fichier.
 NODE_ENV=production
 PORT=$PORT
+# Adresse d'écoute. 127.0.0.1 n'expose rien hors de la machine.
+# SI Nginx Proxy Manager tourne dans Docker, il ne pourra PAS joindre
+# 127.0.0.1, qui désigne alors son propre conteneur : mettre 172.17.0.1,
+# adresse du VPS sur le réseau Docker, et garder le port 3000 fermé
+# au pare-feu Infomaniak.
+HOSTNAME=127.0.0.1
 AUTH_SECRET=$(openssl rand -base64 32)
 CRON_SECRET=$(openssl rand -base64 32)
 DATABASE_URL=postgresql://voxnote:$DB_PASS@127.0.0.1:5432/voxnote
@@ -158,6 +172,9 @@ EOF
 
 systemctl daemon-reload
 systemctl enable --now voxnote-purge.timer
+# enable sans --now : le service ne peut pas démarrer avant le premier
+# déploiement, mais il doit repartir au redémarrage du VPS.
+systemctl enable voxnote
 
 cat <<EOF
 
@@ -192,8 +209,9 @@ $(cat "$SSH_DIR/id_ed25519.pub")
 
 4. Lance le premier déploiement :
    sudo bash $APP_DIR/scripts/vps-deploy.sh
-   (ou, si le code n'est pas encore là, clone-le d'abord :
-    sudo -u $APP_USER git clone -b $BRANCH $REPO $APP_DIR)
+   Si le code n'est pas encore là, clone d'abord — $APP_DIR doit être VIDE :
+    sudo -u $APP_USER env GIT_SSH=/etc/voxnote/gitssh \\
+      git clone -b $BRANCH $REPO $APP_DIR
 
 Le service ne démarrera pas tant que APP_PASSWORD_HASH et
 AUTH_SECRET ne sont pas renseignés : c'est voulu, aucun secret
