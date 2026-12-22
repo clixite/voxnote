@@ -163,6 +163,13 @@ export interface AppendSegmentInput {
   blob: Blob;
   mimeType: string;
   durationMs: number;
+  /**
+   * Posé **dès la création**, jamais par une écriture ultérieure : entre un
+   * `appendSegment` et un `updateSegment({ silent })`, une passe de la file
+   * peut lire le segment et l'envoyer quand même — voire écraser le champ.
+   * Le marquage doit donc arriver avec le segment, pas après lui.
+   */
+  silent?: boolean;
 }
 
 /**
