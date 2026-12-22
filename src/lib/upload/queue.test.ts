@@ -7,6 +7,7 @@ import type { NoteStore } from "@/types/notes";
 import { DEFAULT_BASE_DELAY_MS } from "./backoff";
 import { ApiRequestError } from "./errors";
 import {
+  ABANDONED_ATTEMPTS,
   collectQueueItems,
   isSegmentClaimAvailable,
   UploadQueue,
@@ -832,6 +833,10 @@ describe("UploadQueue", () => {
       });
       await queueB.start();
 
+      // Le renoncement est persisté : aucun essai automatique, même ailleurs.
+      expect(uploadB).not.toHaveBeenCalled();
+      await queueB.retrySegment(seg.id);
+
       expect(uploadB).toHaveBeenCalledTimes(1);
       seg = await firstSegment(store, note.id);
       expect(seg.status).toBe("done");
@@ -1102,5 +1107,76 @@ describe("pause / reprise", () => {
     expect(claimSpy).toHaveBeenCalledTimes(1);
     expect(queue.getSnapshot().pendingCount).toBe(2);
     queue.stop();
+  });
+});
+
+describe("renoncement persisté", () => {
+  async function setup(error: Error) {
+    const store = createMemoryNoteStore();
+    const note = await makeProcessingNote(store);
+    await store.appendSegment({
+      noteId: note.id,
+      seq: 0,
+      blob: new Blob(["audio"]),
+      mimeType: "audio/webm",
+      durationMs: 1000,
+    });
+    const transcribe = vi.fn<TranscribeSegmentFn>(async () => {
+      throw error;
+    });
+    const create = () =>
+      new UploadQueue({
+        store,
+        uploadSegment: async () => "https://blob.example/x",
+        transcribeSegment: transcribe,
+        baseDelayMs: 1,
+        maxDelayMs: 1,
+        maxAmbiguousAttempts: 2,
+        tabId: "meme-onglet",
+      });
+    return { store, note, transcribe, create };
+  }
+
+  const definitive = new ApiRequestError({
+    error: "AUDIO_UNREADABLE",
+    message: "Audio illisible.",
+    retryable: false,
+  });
+
+  it.each([
+    ["erreur non réessayable", definitive, 1],
+    ["plafond de tentatives atteint", new Error("504"), 3],
+  ])("%s : pas rejoué après rechargement, mais rejoué sur Réessayer", async (_name, error, calls) => {
+    const { store, note, transcribe, create } = await setup(error);
+    const first = create();
+    await first.start();
+    await vi.waitFor(async () =>
+      expect((await firstSegment(store, note.id)).attempts).toBe(ABANDONED_ATTEMPTS),
+    );
+    first.stop();
+    expect(transcribe).toHaveBeenCalledTimes(calls);
+
+    const reloaded = create();
+    await reloaded.start();
+    expect(transcribe).toHaveBeenCalledTimes(calls);
+    expect(reloaded.getSnapshot().globalStatus).toBe("error");
+
+    await reloaded.retrySegment((await firstSegment(store, note.id)).id);
+    expect(transcribe.mock.calls.length).toBeGreaterThan(calls);
+    reloaded.stop();
+  });
+
+  it("un échec réessayable reste repris après rechargement", async () => {
+    const { transcribe, create, store, note } = await setup(new TypeError("Failed to fetch"));
+    const first = create();
+    await first.start();
+    first.stop();
+    const before = transcribe.mock.calls.length;
+    expect((await firstSegment(store, note.id)).attempts).toBeGreaterThan(0);
+
+    const reloaded = create();
+    await reloaded.start();
+    expect(transcribe.mock.calls.length).toBeGreaterThan(before);
+    reloaded.stop();
   });
 });

@@ -25,6 +25,12 @@
  * même chemin de blob, sans risque) ; un segment `uploaded`, `transcribing`,
  * ou `error` AVEC `blobUrl` ne reprend qu'à la transcription.
  *
+ * Renoncement durable : un échec définitif est écrit en base avec
+ * `attempts = ABANDONED_ATTEMPTS`. Sans lui, `retryState` (en mémoire) serait
+ * vide au chargement suivant et le segment rejoué, donc refacturé, à chaque
+ * ouverture. Seul `retrySegment` lève ce renoncement.
+ *
+ *
  * Réservation par onglet (B2, revue sécurité — deux passes) : `inFlight`
  * est en mémoire, donc par onglet — rien n'empêchait deux onglets ouverts
  * sur la même note de traiter le même segment en parallèle (upload payé
@@ -92,6 +98,8 @@ export interface QueueSegmentContext {
    */
   claimedBy?: string;
   claimedAt?: number;
+  /** Échec définitif persisté : plus aucun essai automatique. */
+  abandoned?: boolean;
 }
 
 export type UploadSegmentFn = (ctx: QueueSegmentContext) => Promise<string>;
@@ -141,6 +149,12 @@ export interface UploadQueueOptions {
    */
   tabId?: string;
 }
+
+/**
+ * Valeur de `Segment.attempts` d'un segment en erreur auquel la file a renoncé
+ * (voir le commentaire de tête). Négative : aucun comptage réel ne la produit.
+ */
+export const ABANDONED_ATTEMPTS = -1;
 
 const DEFAULT_CONCURRENCY = 3;
 const DEFAULT_MAX_AMBIGUOUS_ATTEMPTS = 5;
@@ -220,6 +234,7 @@ function toContext(segment: Segment, note: Note): QueueSegmentContext {
     attempts: segment.attempts,
     claimedBy: segment.claimedBy,
     claimedAt: segment.claimedAt,
+    abandoned: segment.status === "error" && segment.attempts === ABANDONED_ATTEMPTS,
   };
 }
 
@@ -384,12 +399,21 @@ export class UploadQueue {
    * Bouton « Réessayer » (ticket P3-5) : tente CE segment immédiatement, sans
    * attendre le reste de son backoff, et lui redonne un plein budget de
    * tentatives "ambiguous" — une action explicite de l'utilisateur mérite un
-   * nouvel essai franc, pas la fin d'un compteur déjà entamé en silence.
+   * nouvel essai franc, pas la fin d'un compteur déjà entamé en silence. Lève
+   * aussi le renoncement persisté (`ABANDONED_ATTEMPTS`).
    */
-  retrySegment(segmentId: string): Promise<void> {
+  async retrySegment(segmentId: string): Promise<void> {
+    // En vol, il n'y a rien à lever, et l'écriture croiserait celles de l'envoi.
+    if (!this.inFlight.has(segmentId)) {
+      try {
+        await this.store.updateSegment(segmentId, { attempts: 0 });
+      } catch {
+        // Segment disparu ou panne ponctuelle : l'essai forcé a lieu quand même.
+      }
+    }
     this.retryState.delete(segmentId);
     this.forcedNow.add(segmentId);
-    return this.running ? this.tick() : Promise.resolve();
+    if (this.running) await this.tick();
   }
 
   /**
@@ -511,7 +535,7 @@ export class UploadQueue {
       this.stuckCountCache = items.filter(
         (item) =>
           !this.forcedNow.has(item.segmentId) &&
-          this.retryState.get(item.segmentId)?.nextRetryAt === STOPPED,
+          (item.abandoned || this.retryState.get(item.segmentId)?.nextRetryAt === STOPPED),
       ).length;
 
       const liveIds = new Set(items.map((item) => item.segmentId));
@@ -542,7 +566,11 @@ export class UploadQueue {
 
       for (const item of items) {
         const forced = this.forcedNow.has(item.segmentId);
-        const dueAt = forced ? 0 : (this.retryState.get(item.segmentId)?.nextRetryAt ?? 0);
+        const dueAt = forced
+          ? 0
+          : item.abandoned
+            ? STOPPED
+            : (this.retryState.get(item.segmentId)?.nextRetryAt ?? 0);
         // Tri optimiste (voir le commentaire de tête de `collectQueueItems`) :
         // un « Réessayer » explicite (`forced`) le court-circuite entièrement
         // — l'utilisateur mérite une VRAIE tentative, décidée par le seul
@@ -691,7 +719,7 @@ export class UploadQueue {
       if (!blobUrl) {
         await this.store.updateSegment(item.segmentId, {
           status: "uploading",
-          attempts: item.attempts + 1,
+          attempts: Math.max(0, item.attempts) + 1,
         });
         this.emit();
         blobUrl = await this.withClaimHeartbeat(item.segmentId, () => this.uploadSegment(item));
@@ -818,7 +846,11 @@ export class UploadQueue {
     this.retryState.set(item.segmentId, state);
 
     try {
-      await this.store.updateSegment(item.segmentId, { status: "error", error: message });
+      await this.store.updateSegment(item.segmentId, {
+        status: "error",
+        error: message,
+        ...(tier === "non-retryable" ? { attempts: ABANDONED_ATTEMPTS } : {}),
+      });
     } catch (writeErr) {
       if (isMissingEntityError(writeErr)) {
         // Segment/note réellement disparu (RGPD) : plus rien à retenter.
