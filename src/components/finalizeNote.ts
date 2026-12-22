@@ -28,7 +28,11 @@ export async function finalizeNote(
 
   // Écrit AVANT de lire les segments : un segment terminé par la file entre les
   // deux est alors vu soit par elle, soit par la lecture ci-dessous.
-  if (note.status === "recording") await store.updateNote(noteId, { status: "processing" });
+  if (note.status === "recording") {
+    await store.updateNoteWith(noteId, (current) =>
+      current.status === "recording" ? { status: "processing" } : null,
+    );
+  }
 
   const [segments, transcripts] = await Promise.all([
     store.listSegments(noteId),
@@ -43,7 +47,11 @@ export async function finalizeNote(
   const rollup = deriveNoteRollup(segments, transcripts);
   if (!rollup || rollup.status === "processing") return;
 
-  const patch: Partial<Omit<Note, "id">> = { status: rollup.status };
-  if (rollup.text !== undefined && !note.textEdited) patch.text = rollup.text;
-  await store.updateNote(noteId, patch);
+  await store.updateNoteWith(noteId, (current) => {
+    // Plus en `processing` : la file l'a close, ou l'enregistrement a repris.
+    if (current.status !== "processing") return null;
+    const patch: Partial<Omit<Note, "id">> = { status: rollup.status };
+    if (rollup.text !== undefined && !current.textEdited) patch.text = rollup.text;
+    return patch;
+  });
 }

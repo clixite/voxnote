@@ -1035,14 +1035,17 @@ export class UploadQueue {
       const rollup = deriveNoteRollup(segments, transcripts);
       if (!rollup) return;
 
-      const patch: Partial<Omit<Note, "id">> = {};
-      if (rollup.status !== note.status) patch.status = rollup.status;
-      if (rollup.text !== undefined && !note.textEdited && rollup.text !== note.text) {
-        patch.text = rollup.text;
-      }
-      if (Object.keys(patch).length > 0) {
-        await this.store.updateNote(noteId, patch);
-      }
+      // Décidé sur la note telle qu'elle est au moment d'écrire, pas sur celle
+      // lue plus haut : l'utilisateur a pu corriger son texte entre-temps.
+      await this.store.updateNoteWith(noteId, (current) => {
+        if (current.status === "recording") return null;
+        const patch: Partial<Omit<Note, "id">> = {};
+        if (rollup.status !== current.status) patch.status = rollup.status;
+        if (rollup.text !== undefined && !current.textEdited && rollup.text !== current.text) {
+          patch.text = rollup.text;
+        }
+        return Object.keys(patch).length > 0 ? patch : null;
+      });
     } catch {
       // Best-effort : une note disparue entre-temps ne doit jamais faire
       // échouer le traitement du segment qui vient de réussir ou d'échouer.

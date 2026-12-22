@@ -101,19 +101,32 @@ async function generate(store: NoteStore, { replacing, ...body }: GenerateInput)
     return;
   }
   try {
-    const current = (await store.getNote(noteId))?.summary;
-    // Retouché pendant l'attente (autre onglet) : jamais écrasé en silence.
-    if (current?.edited && current.text !== replacing) {
-      setJob(noteId, { phase: "unsaved", reason: "edited", proposal: result });
-      return;
-    }
-    await store.updateNote(noteId, { summary: result });
-    setJob(noteId, { phase: "done" });
-  } catch (error) {
-    // Note supprimée entre-temps : son résumé ne doit pas lui survivre.
-    if (error instanceof NoteNotFoundError) setJob(noteId, undefined);
-    else setJob(noteId, { phase: "unsaved", reason: "storage", proposal: result });
+    await saveProposal(store, noteId, result, replacing);
+  } catch {
+    setJob(noteId, { phase: "unsaved", reason: "storage", proposal: result });
   }
+}
+
+/**
+ * Écrit un résumé reçu, sauf si le résumé enregistré porte des retouches autres
+ * que celles que l'utilisateur a accepté de remplacer (`replacing`). Vérifié au
+ * moment d'écrire : un autre onglet peut retoucher à tout instant.
+ */
+async function saveProposal(
+  store: NoteStore,
+  noteId: string,
+  proposal: NoteSummary,
+  replacing: string | undefined,
+): Promise<void> {
+  let refused = false;
+  const note = await store.updateNoteWith(noteId, ({ summary }) => {
+    refused = Boolean(summary?.edited) && summary?.text !== replacing;
+    return refused ? null : { summary: proposal };
+  });
+  // Note supprimée entre-temps : son résumé ne doit pas lui survivre.
+  if (!note) setJob(noteId, undefined);
+  else if (refused) setJob(noteId, { phase: "unsaved", reason: "edited", proposal });
+  else setJob(noteId, { phase: "done" });
 }
 
 export function useSummary(store: NoteStore, noteId: string) {
@@ -143,9 +156,11 @@ export function useSummary(store: NoteStore, noteId: string) {
   /** Écrit une retouche : le résumé est alors protégé contre l'écrasement. */
   const saveEdit = useCallback(
     async (text: string) => {
-      const note = await store.getNote(noteId);
+      // La retouche se greffe sur le résumé présent au moment d'écrire.
+      const note = await store.updateNoteWith(noteId, ({ summary }) =>
+        summary ? { summary: { ...summary, text, edited: true } } : null,
+      );
       if (!note?.summary) throw new NoteNotFoundError(noteId);
-      await store.updateNote(noteId, { summary: { ...note.summary, text, edited: true } });
     },
     [store, noteId],
   );
@@ -163,11 +178,13 @@ export function useSummary(store: NoteStore, noteId: string) {
     generate: (input: GenerateInput) => void generate(store, input),
     saveEdit,
     showEdit,
-    /** Remplace le résumé enregistré par celui resté en attente. */
+    /**
+     * Remplace le résumé enregistré par celui resté en attente. L'accord porte
+     * sur le résumé affiché : s'il a été retouché depuis, on redemande.
+     */
     keepProposal: async (proposal: NoteSummary) => {
       try {
-        await store.updateNote(noteId, { summary: proposal });
-        setJob(noteId, { phase: "done" });
+        await saveProposal(store, noteId, proposal, loaded?.summary?.text);
       } catch {
         setJob(noteId, { phase: "unsaved", reason: "storage", proposal });
       }

@@ -1451,3 +1451,43 @@ describe("UploadQueue — segment muet", () => {
     expect((await store.listTranscripts(note.id))[0]?.text).toBe("texte 0");
   });
 });
+
+describe("UploadQueue — correction de l'utilisateur", () => {
+  it("survit quand elle tombe entre la lecture de la note et l'écriture de la file", async () => {
+    const base = createMemoryNoteStore();
+    const note = await makeProcessingNote(base);
+    await base.appendSegment({
+      noteId: note.id,
+      seq: 0,
+      blob: new Blob(["audio"]),
+      mimeType: "audio/webm",
+      durationMs: 1000,
+    });
+    let corrected = false;
+    const store: NoteStore = {
+      ...base,
+      // Dernière lecture avant l'écriture du texte : la correction s'y glisse.
+      async listTranscripts(noteId) {
+        const transcripts = await base.listTranscripts(noteId);
+        await base.updateNote(noteId, { text: "Ma correction", textEdited: true });
+        corrected = true;
+        return transcripts;
+      },
+    };
+    const queue = new UploadQueue({
+      store,
+      uploadSegment: immediateUpload(),
+      transcribeSegment: immediateTranscribe(() => "texte machine"),
+    });
+
+    await queue.start();
+    queue.stop();
+
+    expect(corrected).toBe(true);
+    expect(await base.getNote(note.id)).toMatchObject({
+      status: "done",
+      text: "Ma correction",
+      textEdited: true,
+    });
+  });
+});
