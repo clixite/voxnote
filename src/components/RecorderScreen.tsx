@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { CreateAudioContextFn, GetUserMediaFn } from "@/hooks/useRecorder";
 import { useRecorder } from "@/hooks/useRecorder";
@@ -21,8 +21,6 @@ import {
   readActiveRecordingMarker,
   writeActiveRecordingMarker,
 } from "./activeRecordingMarker";
-import { createDeleteNote, type DeleteNoteFn } from "./deleteNote";
-import DeleteNoteAction from "./DeleteNoteAction";
 import ErrorBanner from "./ErrorBanner";
 import { formatDuration } from "./format";
 import LevelMeter from "./LevelMeter";
@@ -55,8 +53,6 @@ export interface RecorderScreenProps {
   uploadConcurrency?: number;
   isOnline?: () => boolean;
   windowRef?: WindowOnlineLike;
-  /** Injectable pour les tests ; en production, `createDeleteNote(store)`. */
-  deleteNote?: DeleteNoteFn;
 }
 
 // Pas de sélecteur de langue dans ce ticket (hors périmètre de l'écran
@@ -73,11 +69,6 @@ const DEFAULT_LANG = "auto" as const;
 export default function RecorderScreen(props: RecorderScreenProps) {
   const [fallbackStore] = useState<NoteStore>(() => props.store ?? createIndexedDbNoteStore());
   const store = props.store ?? fallbackStore;
-  const deleteNoteFn = useMemo(
-    () => props.deleteNote ?? createDeleteNote(store),
-    [props.deleteNote, store],
-  );
-
   const recorder = useRecorder({
     store,
     getUserMedia: props.getUserMedia,
@@ -327,14 +318,6 @@ export default function RecorderScreen(props: RecorderScreenProps) {
     setInterruptedNote(null);
   }
 
-  function handleNoteDeleted(deletedNoteId: string) {
-    setPendingNoteId((current) => (current === deletedNoteId ? undefined : current));
-    setInterruptedNote((current) => (current?.noteId === deletedNoteId ? null : current));
-    const marker = readActiveRecordingMarker();
-    if (marker?.noteId === deletedNoteId) clearActiveRecordingMarker();
-    setAnnouncement("Note supprimée.");
-  }
-
   const isSessionActive = recorder.state === "recording" || recorder.state === "paused";
   const showWakeLockBanner =
     isSessionActive && (wakeLock.status === "unsupported" || wakeLock.status === "error");
@@ -355,11 +338,6 @@ export default function RecorderScreen(props: RecorderScreenProps) {
   // demander à la file de ne traiter qu'un sous-ensemble de notes depuis ce
   // seul composant (voir UploadQueueSection, hors périmètre de ce ticket).
   const showUploadQueue = markerCheckDone && !recordingElsewhere;
-  // Supprimer suppose une note bien identifiée, hors session active (on ne
-  // supprime pas ce qu'on est en train d'enregistrer) et jamais une note
-  // qu'un autre onglet vivant détient encore.
-  const showDeleteAction = Boolean(trackedNoteId) && !isSessionActive && !recordingElsewhere;
-
   return (
     <div className="flex w-full flex-col items-center gap-6 px-6">
       {/* Annonces d'état pour lecteur d'écran : jamais le tick du minuteur. */}
@@ -415,10 +393,6 @@ export default function RecorderScreen(props: RecorderScreenProps) {
           isOnline={props.isOnline}
           windowRef={props.windowRef}
         />
-      )}
-
-      {showDeleteAction && trackedNoteId && (
-        <DeleteNoteAction noteId={trackedNoteId} onDelete={deleteNoteFn} onDeleted={handleNoteDeleted} />
       )}
     </div>
   );
