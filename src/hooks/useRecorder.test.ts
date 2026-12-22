@@ -568,3 +568,91 @@ describe("quitter l'écran en cours d'enregistrement : le dernier segment survit
     expect(track.readyState).toBe("ended");
   });
 });
+
+describe("abandon pendant le démarrage : jamais de micro ouvert sans personne pour l'arrêter", () => {
+  beforeEach(() => setSupported("audio/webm;codecs=opus"));
+
+  it("écran quitté pendant la demande d'accès au micro : piste coupée, aucune note, aucun recorder", async () => {
+    const store = createMemoryNoteStore();
+    const { stream, track } = liveStream();
+    const permission = deferred<MediaStream>();
+    const { result, unmount } = renderHook(() =>
+      useRecorder(recorderOptions(store, () => permission.promise)),
+    );
+
+    const starting = result.current.start("fr");
+    const rejected = expect(starting).rejects.toBeInstanceOf(RecorderError);
+    await settle();
+    unmount();
+    permission.resolve(stream);
+    await rejected;
+
+    expect(track.readyState).toBe("ended");
+    expect(await store.listNotes()).toEqual([]);
+    expect(FakeMediaRecorder.instances).toHaveLength(0);
+  });
+
+  it.each(["createNote", "listSegments"] as const)(
+    "écran quitté pendant %s : piste coupée, coquille vide supprimée, aucun recorder",
+    async (method) => {
+      const store = createMemoryNoteStore();
+      const { stream, track } = liveStream();
+      const gate = deferred<void>();
+      const original = store[method].bind(store) as (arg: never) => Promise<never>;
+      const spy = vi.spyOn(store, method).mockImplementationOnce((async (arg: never) => {
+        await gate.promise;
+        return original(arg);
+      }) as never);
+      const { result, unmount } = renderHook(() =>
+        useRecorder(recorderOptions(store, async () => stream)),
+      );
+
+      const starting = result.current.start("fr");
+      const rejected = expect(starting).rejects.toBeInstanceOf(RecorderError);
+      await settle();
+      expect(spy).toHaveBeenCalled();
+      unmount();
+      gate.resolve();
+      await act(async () => {
+        await rejected;
+      });
+
+      expect(track.readyState).toBe("ended");
+      expect(await store.listNotes()).toEqual([]);
+      expect(FakeMediaRecorder.instances).toHaveLength(0);
+    },
+  );
+
+  it("double appui pendant la demande de permission : un seul micro, une seule note", async () => {
+    const store = createMemoryNoteStore();
+    const first = liveStream();
+    const second = liveStream();
+    const permissions = [deferred<MediaStream>(), deferred<MediaStream>()];
+    let calls = 0;
+    const { result, unmount } = renderHook(() =>
+      useRecorder(recorderOptions(store, () => permissions[calls++]!.promise)),
+    );
+
+    let firstStart!: Promise<void>;
+    let secondStart!: Promise<void>;
+    await act(async () => {
+      firstStart = result.current.start("fr");
+      firstStart.catch(() => {});
+      secondStart = result.current.start("fr");
+    });
+    await act(async () => {
+      permissions[0]!.resolve(first.stream);
+      permissions[1]!.resolve(second.stream);
+      await secondStart;
+    });
+
+    await expect(firstStart).rejects.toBeInstanceOf(RecorderError);
+    expect(first.track.readyState).toBe("ended");
+    expect(second.track.readyState).toBe("live");
+    expect(await store.listNotes()).toHaveLength(1);
+    expect(FakeMediaRecorder.instances).toHaveLength(1);
+    unmount();
+    await settle();
+    expect(second.track.readyState).toBe("ended");
+  });
+});

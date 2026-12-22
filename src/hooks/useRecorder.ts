@@ -19,6 +19,7 @@ import {
 } from "@/lib/recorder/engine";
 import {
   noSupportedMimeTypeError,
+  messageFor,
   noteNotFoundError,
   RecorderError,
   toRecorderError,
@@ -113,6 +114,9 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const rafRef = useRef<number | null>(null);
+  // Incrémenté à chaque `start()` et au démontage : un démarrage dont le numéro
+  // n'est plus courant n'a plus personne pour l'arrêter et doit renoncer.
+  const startGenerationRef = useRef(0);
 
   const [noteId, setNoteId] = useState<string | undefined>(undefined);
   const [snapshot, setSnapshot] = useState<RecorderEngineSnapshot>(EMPTY_SNAPSHOT);
@@ -165,6 +169,8 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
           // réel, pas reproductible en jsdom — voir resumeAudioContext().
           await ctx.resume().catch(() => {});
         }
+        // Arrêté entre-temps : ne pas lancer une boucle que plus rien n'annulerait.
+        if (audioContextRef.current !== ctx) return;
         const source = ctx.createMediaStreamSource(stream);
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 512;
@@ -212,6 +218,10 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
 
   const start = useCallback(
     async (lang: LangSetting, startOptions: StartRecordingOptions = {}) => {
+      const generation = ++startGenerationRef.current;
+      const isAbandoned = () => generation !== startGenerationRef.current;
+      const abandonedError = () => new RecorderError("unknown", messageFor("unknown"));
+
       // Défensif, avant tout le reste : si un stream ou un AudioContext
       // précédent traîne encore (ex. un appui sur "Réessayer" juste après une
       // erreur), on ne les écrase jamais sans les arrêter d'abord — sinon
@@ -250,17 +260,33 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
         }
       }
 
+      if (isAbandoned()) throw abandonedError();
+
       let stream: MediaStream;
       try {
         stream = await getUserMedia({ audio: true });
       } catch (rawError) {
+        if (isAbandoned()) throw abandonedError();
         const err = toRecorderError(rawError);
         setSnapshot((s) => ({ ...s, state: "error" }));
         setErrorMessage(err.message);
         setErrorCode(err.code);
         throw err;
       }
+      const stopOwnTracks = () => stream.getTracks().forEach((track) => track.stop());
+      // Écran quitté pendant la demande d'accès au micro.
+      if (isAbandoned()) {
+        stopOwnTracks();
+        throw abandonedError();
+      }
       streamRef.current = stream;
+
+      // Ne supprime jamais une note reprise, ni une note qui a déjà de l'audio.
+      const discardNewNote = async (id: string) => {
+        if (startOptions.noteId) return;
+        const segments = await store.listSegments(id).catch(() => undefined);
+        if (segments?.length === 0) await store.deleteNote(id).catch(() => {});
+      };
 
       let recordingNoteId: string;
       if (startOptions.noteId) {
@@ -268,6 +294,11 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
       } else {
         const note = await store.createNote({ lang });
         recordingNoteId = note.id;
+      }
+      if (isAbandoned()) {
+        stopOwnTracks();
+        await discardNewNote(recordingNoteId);
+        throw abandonedError();
       }
       setNoteId(recordingNoteId);
 
@@ -305,6 +336,13 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
         setErrorMessage(err.message);
         setErrorCode(err.code);
         throw err;
+      }
+
+      if (isAbandoned()) {
+        await engine.dispose();
+        stopOwnTracks();
+        await discardNewNote(recordingNoteId);
+        throw abandonedError();
       }
 
       void startVuMeter(stream);
@@ -358,6 +396,7 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
 
   useEffect(() => {
     return () => {
+      startGenerationRef.current += 1;
       releaseCapture();
       stopVuMeter();
     };
