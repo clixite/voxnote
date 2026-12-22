@@ -39,4 +39,10 @@ describe("HomePage", () => {
       screen.getByRole("button", { name: /se déconnecter/i }),
     ).toBeInTheDocument();
   });
+
+  it("affiche un lien vers la liste des notes", () => {
+    render(<HomePage />);
+
+    expect(screen.getByRole("link", { name: "Mes notes" })).toHaveAttribute("href", "/notes");
+  });
 });

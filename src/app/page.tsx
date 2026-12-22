@@ -1,5 +1,6 @@
 import Link from "next/link";
 import LogoutButton from "@/components/LogoutButton";
+import NotesLink from "@/components/notes/NotesLink";
 import RecorderScreen from "@/components/RecorderScreen";
 
 export default function HomePage() {
@@ -11,6 +12,7 @@ export default function HomePage() {
           Enregistre une note vocale, obtiens le texte, copie-le ou
           partage-le.
         </p>
+        <NotesLink />
       </header>
 
       <main className="flex flex-1 flex-col items-center justify-center gap-6 py-8">
