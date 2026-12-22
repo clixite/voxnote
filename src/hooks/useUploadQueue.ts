@@ -75,6 +75,12 @@ export interface UseUploadQueueResult {
   noteProgress: NoteProgress | undefined;
   /** Bouton « Réessayer » d'un segment précis. */
   retrySegment: (segmentId: string) => void;
+  /**
+   * « Transcrire quand même » un passage jugé muet (voir
+   * `UploadQueue.forceTranscribe`). Rejette si le stockage refuse l'écriture :
+   * à l'appelant de le dire à l'utilisateur.
+   */
+  forceTranscribe: (segmentId: string) => Promise<void>;
   /** À appeler juste après qu'un nouveau segment a été persisté (voir RecorderEngine). */
   notifyNewSegments: () => void;
   /** Voir `cancelNoteUploads`. */
@@ -179,6 +185,7 @@ export function useUploadQueue(options: UseUploadQueueOptions = {}): UseUploadQu
       pendingCount: snapshot.pendingCount,
       noteProgress,
       retrySegment: (segmentId: string) => void queue.retrySegment(segmentId),
+      forceTranscribe: (segmentId: string) => queue.forceTranscribe(segmentId),
       notifyNewSegments: () => void queue.wake(),
       cancelNote: (noteId: string) => queue.cancelNote(noteId),
       restoreNote: (noteId: string) => queue.restoreNote(noteId),

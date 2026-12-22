@@ -158,6 +158,44 @@ describe("useUploadQueue", () => {
   });
 });
 
+describe("useUploadQueue : forceTranscribe", () => {
+  it("transcrit un passage muet une seule fois et relaie le refus du stockage", async () => {
+    const store = createMemoryNoteStore();
+    const note = await makeProcessingNote(store);
+    const segment = await store.appendSegment({
+      noteId: note.id,
+      seq: 0,
+      blob: new Blob(["audio"]),
+      mimeType: "audio/webm",
+      durationMs: 1000,
+      silent: true,
+    });
+    const transcribeSegment = vi.fn(async () => ({ text: "bonjour", provider: "groq" }));
+    const { result } = renderHook(() =>
+      useUploadQueue({
+        store,
+        uploadSegment: async () => "https://blob.example/0",
+        transcribeSegment,
+        isOnline: () => true,
+        windowRef: createFakeWindow(),
+      }),
+    );
+    await waitFor(async () => expect((await store.listSegments(note.id))[0]?.status).toBe("done"));
+
+    const update = vi.spyOn(store, "updateSegment").mockRejectedValueOnce(new Error("quota"));
+    await expect(result.current.forceTranscribe(segment.id)).rejects.toThrow("quota");
+    update.mockRestore();
+
+    await act(async () => {
+      await Promise.all([
+        result.current.forceTranscribe(segment.id),
+        result.current.forceTranscribe(segment.id),
+      ]);
+    });
+    await waitFor(() => expect(transcribeSegment).toHaveBeenCalledTimes(1));
+  });
+});
+
 describe("useUploadQueue : option paused", () => {
   it("montée en pause elle ne prend rien, puis la même file traite à la reprise", async () => {
     const store = createMemoryNoteStore();
