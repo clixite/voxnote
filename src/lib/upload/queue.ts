@@ -30,6 +30,7 @@
  * vide au chargement suivant et le segment rejoué, donc refacturé, à chaque
  * ouverture. Seul `retrySegment` lève ce renoncement.
  *
+ * Annulation par note (`cancelNote`, RGPD) : voir `cancellation.ts`.
  *
  * Réservation par onglet (B2, revue sécurité — deux passes) : `inFlight`
  * est en mémoire, donc par onglet — rien n'empêchait deux onglets ouverts
@@ -77,6 +78,7 @@ import { NoteNotFoundError, SegmentNotFoundError } from "@/lib/store/errors";
 import type { LangSetting, Note, NoteStore, Segment } from "@/types/notes";
 
 import { computeBackoffDelayMs } from "./backoff";
+import { NoteCancellations, tabNoteCancellations } from "./cancellation";
 import { ambiguousExhaustedMessage, classifyUploadError, type RetryTier } from "./errors";
 import { deriveNoteRollup } from "./noteRollup";
 
@@ -100,6 +102,8 @@ export interface QueueSegmentContext {
   claimedAt?: number;
   /** Échec définitif persisté : plus aucun essai automatique. */
   abandoned?: boolean;
+  /** Déclenché par `cancelNote` ; fourni aux transports, qui doivent l'honorer. */
+  signal?: AbortSignal;
 }
 
 export type UploadSegmentFn = (ctx: QueueSegmentContext) => Promise<string>;
@@ -148,6 +152,8 @@ export interface UploadQueueOptions {
    * un identifiant frais par instance.
    */
   tabId?: string;
+  /** Injectable pour les tests. Défaut : le registre partagé de l'onglet. */
+  cancellations?: NoteCancellations;
 }
 
 /**
@@ -295,6 +301,8 @@ export class UploadQueue {
   private readonly isOnline: () => boolean;
   private readonly now: () => number;
   private readonly tabId: string;
+  private readonly cancellations: NoteCancellations;
+  private unsubscribeRestore: (() => void) | undefined;
 
   private readonly listeners = new Set<UploadQueueListener>();
   private readonly inFlight = new Set<string>();
@@ -324,6 +332,7 @@ export class UploadQueue {
     // marqueur d'enregistrement est câblé par useUploadQueue.ts (getTabId()
     // de @/components/activeRecordingMarker) — voir UploadQueueOptions.tabId.
     this.tabId = options.tabId ?? generateFallbackTabId();
+    this.cancellations = options.cancellations ?? tabNoteCancellations;
   }
 
   getSnapshot(): QueueSnapshot {
@@ -348,6 +357,7 @@ export class UploadQueue {
   start(): Promise<void> {
     if (this.running) return Promise.resolve();
     this.running = true;
+    this.unsubscribeRestore = this.cancellations.onRestore(() => void this.wake());
     return this.tick();
   }
 
@@ -359,6 +369,8 @@ export class UploadQueue {
    */
   stop(): void {
     this.running = false;
+    this.unsubscribeRestore?.();
+    this.unsubscribeRestore = undefined;
     if (this.wakeTimer !== undefined) {
       clearTimeout(this.wakeTimer);
       this.wakeTimer = undefined;
@@ -414,6 +426,21 @@ export class UploadQueue {
     this.retryState.delete(segmentId);
     this.forcedNow.add(segmentId);
     if (this.running) await this.tick();
+  }
+
+  /**
+   * À appeler AVANT de supprimer une note : interdit toute nouvelle prise en
+   * charge, interrompt upload et transcription en vol, et ne se résout que
+   * lorsque plus rien n'est en vol pour elle. Vaut pour toutes les files de
+   * l'onglet. Si la suppression échoue ensuite, appeler `restoreNote`.
+   */
+  cancelNote(noteId: string): Promise<void> {
+    return this.cancellations.cancel(noteId);
+  }
+
+  /** Reprend les envois d'une note annulée dont la suppression a échoué. */
+  restoreNote(noteId: string): void {
+    this.cancellations.restore(noteId);
   }
 
   /**
@@ -565,6 +592,8 @@ export class UploadQueue {
       let earliestWaitAt: number | undefined;
 
       for (const item of items) {
+        // Compté comme en attente, jamais sélectionné.
+        if (this.cancellations.isCancelled(item.noteId)) continue;
         const forced = this.forcedNow.has(item.segmentId);
         const dueAt = forced
           ? 0
@@ -622,6 +651,7 @@ export class UploadQueue {
       for (const item of ready) {
         // La pause peut arriver entre deux réservations.
         if (this.paused || claimed.length >= this.concurrency) break;
+        if (this.cancellations.isCancelled(item.noteId)) continue;
         let ok: boolean;
         try {
           ok = await this.store.claimSegment(item.segmentId, this.tabId, staleBefore);
@@ -652,23 +682,36 @@ export class UploadQueue {
         return;
       }
 
+      // Une annulation a pu arriver pendant les réservations : on rend ce qui
+      // vient d'être pris. Rien d'asynchrone entre ce tri et les lancements.
+      const launched: QueueSegmentContext[] = [];
+      const revoked: QueueSegmentContext[] = [];
       for (const item of claimed) {
+        (this.cancellations.isCancelled(item.noteId) ? revoked : launched).push(item);
+      }
+
+      for (const item of launched) {
         this.inFlight.add(item.segmentId);
         this.forcedNow.delete(item.segmentId);
       }
-      this.emit();
-
-      await Promise.all(
-        claimed.map((item) =>
-          this.runItem(item).finally(() => {
+      const running = launched.map((item) =>
+        this.cancellations
+          .run(item.noteId, (signal) => this.runItem({ ...item, signal }))
+          .finally(() => {
             this.inFlight.delete(item.segmentId);
           }),
-        ),
       );
+      this.emit();
+
+      await Promise.all([...running, ...revoked.map((item) => this.release(item.segmentId))]);
       // Relit le store et retente un lot : d'autres segments (ou le même,
       // passé de "uploaded" à prêt pour la transcription) peuvent désormais
       // être prêts.
     }
+  }
+
+  private release(segmentId: string): Promise<void> {
+    return this.store.releaseSegment(segmentId, this.tabId).catch(() => {});
   }
 
   /**
@@ -713,7 +756,8 @@ export class UploadQueue {
    * libère explicitement à la fin — voir `handleFailure` pour l'argumentaire
    * sur QUAND la libérer en cas d'échec.
    */
-  private async runItem(item: QueueSegmentContext): Promise<void> {
+  private async runItem(item: QueueSegmentContext & { signal: AbortSignal }): Promise<void> {
+    const { signal } = item;
     try {
       let blobUrl = item.blobUrl;
       if (!blobUrl) {
@@ -722,6 +766,8 @@ export class UploadQueue {
           attempts: Math.max(0, item.attempts) + 1,
         });
         this.emit();
+        // Annulé entre deux étapes : aucune nouvelle requête ne part.
+        if (signal.aborted) return await this.release(item.segmentId);
         blobUrl = await this.withClaimHeartbeat(item.segmentId, () => this.uploadSegment(item));
         await this.store.updateSegment(item.segmentId, {
           status: "uploaded",
@@ -736,8 +782,10 @@ export class UploadQueue {
       // cette certitude — TypeScript la revérifierait sinon à chaque appel.
       const resolvedBlobUrl: string = blobUrl;
 
+      if (signal.aborted) return await this.release(item.segmentId);
       await this.store.updateSegment(item.segmentId, { status: "transcribing" });
       this.emit();
+      if (signal.aborted) return await this.release(item.segmentId);
       const result = await this.withClaimHeartbeat(item.segmentId, () =>
         this.transcribeSegment({ ...item, blobUrl: resolvedBlobUrl }),
       );
@@ -750,7 +798,7 @@ export class UploadQueue {
       });
       await this.store.updateSegment(item.segmentId, { status: "done", error: undefined });
       // Réservation libérée : succès, plus personne n'a besoin d'y revenir.
-      await this.store.releaseSegment(item.segmentId, this.tabId).catch(() => {});
+      await this.release(item.segmentId);
       this.retryState.delete(item.segmentId);
       await this.syncNote(item.noteId);
     } catch (rawError) {
@@ -760,6 +808,9 @@ export class UploadQueue {
         this.retryState.delete(item.segmentId);
         return;
       }
+      // Interruption voulue : ni erreur à afficher, ni tentative à compter. Le
+      // segment reste reprenable si la suppression échoue.
+      if (signal.aborted) return await this.release(item.segmentId);
       await this.handleFailure(item, rawError);
     } finally {
       this.emit();
@@ -870,7 +921,7 @@ export class UploadQueue {
 
     if (tier === "non-retryable") {
       // Arrêt définitif : voir l'argumentaire ci-dessus sur QUAND libérer.
-      await this.store.releaseSegment(item.segmentId, this.tabId).catch(() => {});
+      await this.release(item.segmentId);
     }
 
     await this.syncNote(item.noteId).catch(() => {});

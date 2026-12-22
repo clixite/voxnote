@@ -1110,6 +1110,128 @@ describe("pause / reprise", () => {
   });
 });
 
+describe("cancelNote (RGPD : suppression pendant un envoi)", () => {
+  async function addSegment(store: NoteStore, noteId: string, seq = 0) {
+    return store.appendSegment({
+      noteId,
+      seq,
+      blob: new Blob(["audio"]),
+      mimeType: "audio/webm",
+      durationMs: 1000,
+    });
+  }
+
+  /** Transport qui reste en vol jusqu'à `release()`, et rejette s'il est annulé. */
+  function gated() {
+    const gates = new Map<string, () => void>();
+    const upload = vi.fn<UploadSegmentFn>(
+      (ctx) =>
+        new Promise<string>((resolve, reject) => {
+          gates.set(ctx.noteId, () => resolve(`https://blob.example/${ctx.noteId}/${ctx.seq}`));
+          ctx.signal?.addEventListener("abort", () =>
+            reject(new DOMException("annulé", "AbortError")),
+          );
+        }),
+    );
+    return { upload, release: (noteId: string) => gates.get(noteId)?.() };
+  }
+
+  it("interrompt la note visée, laisse l'autre aboutir, ne laisse ni erreur ni réservation", async () => {
+    const store = createMemoryNoteStore();
+    const doomed = await makeProcessingNote(store);
+    const kept = await makeProcessingNote(store);
+    await addSegment(store, doomed.id, 0);
+    await addSegment(store, kept.id);
+    await addSegment(store, doomed.id, 1);
+    const { upload, release } = gated();
+    const transcribe = vi.fn<TranscribeSegmentFn>(async () => ({ text: "ok", provider: "groq" }));
+    const queue = new UploadQueue({
+      store,
+      uploadSegment: upload,
+      transcribeSegment: transcribe,
+      concurrency: 2,
+      isOnline: () => true,
+    });
+    const done = queue.start();
+    await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
+
+    await queue.cancelNote(doomed.id);
+    release(kept.id);
+    await done;
+
+    expect(upload.mock.calls.filter(([ctx]) => ctx.noteId === doomed.id)).toHaveLength(1);
+    expect(transcribe.mock.calls.map(([ctx]) => ctx.noteId)).toEqual([kept.id]);
+    for (const segment of await store.listSegments(doomed.id)) {
+      expect(segment.claimedBy).toBeUndefined();
+      expect(segment.error).toBeUndefined();
+    }
+    expect((await firstSegment(store, kept.id)).status).toBe("done");
+    queue.stop();
+  });
+
+  it("ne se résout qu'une fois le transport réellement terminé", async () => {
+    const store = createMemoryNoteStore();
+    const note = await makeProcessingNote(store);
+    await addSegment(store, note.id);
+    let finish!: () => void;
+    // Transport qui ignore le signal : l'annulation doit quand même l'attendre.
+    const upload = vi.fn<UploadSegmentFn>(
+      () => new Promise<string>((resolve) => (finish = () => resolve("https://blob.example/x"))),
+    );
+    const transcribe = vi.fn<TranscribeSegmentFn>(async () => ({ text: "ok", provider: "groq" }));
+    const queue = new UploadQueue({ store, uploadSegment: upload, transcribeSegment: transcribe });
+    const done = queue.start();
+    await vi.waitFor(() => expect(upload).toHaveBeenCalled());
+
+    // Une file arrêtée (démontée) garde son envoi en vol : il doit être attendu.
+    queue.stop();
+    const resolved = vi.fn();
+    const cancelled = queue.cancelNote(note.id).then(resolved);
+    await flushMicrotasks();
+    expect(resolved).not.toHaveBeenCalled();
+
+    finish();
+    await cancelled;
+    await done;
+    expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  it("annulation pendant la réservation : rien ne part ; restoreNote relance", async () => {
+    const base = createMemoryNoteStore();
+    const note = await makeProcessingNote(base);
+    await addSegment(base, note.id);
+    const upload = vi.fn<UploadSegmentFn>(async () => "https://blob.example/x");
+    const store: NoteStore = {
+      ...base,
+      async claimSegment(...args) {
+        const ok = await base.claimSegment(...args);
+        if (upload.mock.calls.length === 0) void queue.cancelNote(note.id);
+        return ok;
+      },
+    };
+    let cancelledOnce = false;
+    const claim = store.claimSegment;
+    store.claimSegment = async (...args) => {
+      if (cancelledOnce) return base.claimSegment(...args);
+      cancelledOnce = true;
+      return claim(...args);
+    };
+    const queue: UploadQueue = new UploadQueue({
+      store,
+      uploadSegment: upload,
+      transcribeSegment: async () => ({ text: "ok", provider: "groq" }),
+    });
+
+    await queue.start();
+    expect(upload).not.toHaveBeenCalled();
+    expect((await firstSegment(base, note.id)).claimedBy).toBeUndefined();
+
+    queue.restoreNote(note.id);
+    await vi.waitFor(async () => expect((await firstSegment(base, note.id)).status).toBe("done"));
+    queue.stop();
+  });
+});
+
 describe("renoncement persisté", () => {
   async function setup(error: Error) {
     const store = createMemoryNoteStore();

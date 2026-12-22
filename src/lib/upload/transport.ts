@@ -25,6 +25,8 @@ export interface SegmentUploadInput {
   seq: number;
   blob: Blob;
   mimeType: string;
+  /** Annulation (suppression de la note). */
+  signal?: AbortSignal;
 }
 
 /**
@@ -46,6 +48,10 @@ export function blobPathnameFor(noteId: string, seq: number): string {
  * Le blob est privé (architecture.md : « Blob privé, non énumérable ») :
  * l'accès en lecture par le pipeline de transcription se fait côté serveur,
  * jamais par une URL publique devinable.
+ *
+ * `signal` : `upload()` (@vercel/blob 2.8.0) ne le transmet PAS à la requête de
+ * jeton, qui va donc au bout ; il est transmis au `PUT` de l'audio, qui ne part
+ * pas si le signal est déjà déclenché (voir cancel-upload.test.ts).
  */
 export async function uploadSegmentBlob(input: SegmentUploadInput): Promise<string> {
   const payload: UploadTokenPayload = {
@@ -58,6 +64,7 @@ export async function uploadSegmentBlob(input: SegmentUploadInput): Promise<stri
     access: "private",
     handleUploadUrl: "/api/blob/upload-token",
     clientPayload: JSON.stringify(payload),
+    abortSignal: input.signal,
   });
   return result.url;
 }
@@ -68,6 +75,7 @@ export interface SegmentTranscribeInput {
   blobUrl: string;
   mimeType: string;
   lang: LangSetting;
+  signal?: AbortSignal;
 }
 
 function looksLikeApiErrorBody(value: unknown): value is ApiErrorBody {
@@ -107,6 +115,7 @@ export async function transcribeSegmentBlob(
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+    signal: input.signal,
   });
 
   if (!response.ok) {

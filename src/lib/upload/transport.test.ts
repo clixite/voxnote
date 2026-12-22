@@ -157,3 +157,28 @@ describe("transcribeSegmentBlob", () => {
     ).rejects.not.toBeInstanceOf(ApiRequestError);
   });
 });
+
+describe("annulation", () => {
+  afterEach(() => {
+    uploadMock.mockReset();
+    vi.unstubAllGlobals();
+  });
+
+  it("transmet le signal à upload() et à la requête de transcription", async () => {
+    const { signal } = new AbortController();
+    uploadMock.mockResolvedValue({ url: "https://blob.example/x" });
+    const fetchMock = vi.fn(async (input: string, init: RequestInit) => {
+      void input;
+      void init;
+      return new Response("{}", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const common = { noteId: "note-1", seq: 0, mimeType: "audio/webm", signal };
+    await uploadSegmentBlob({ ...common, blob: new Blob(["a"]) });
+    await transcribeSegmentBlob({ ...common, blobUrl: "https://blob.example/x", lang: "fr" });
+
+    expect(uploadMock.mock.calls[0]?.[2]).toMatchObject({ abortSignal: signal });
+    expect(fetchMock.mock.calls[0]?.[1].signal).toBe(signal);
+  });
+});

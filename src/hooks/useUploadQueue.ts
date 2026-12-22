@@ -22,6 +22,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { getTabId } from "@/components/activeRecordingMarker";
+import { tabNoteCancellations } from "@/lib/upload/cancellation";
 import { computeNoteProgress, type NoteProgress } from "@/lib/upload/noteRollup";
 import { transcribeSegmentBlob, uploadSegmentBlob } from "@/lib/upload/transport";
 import {
@@ -76,6 +77,24 @@ export interface UseUploadQueueResult {
   retrySegment: (segmentId: string) => void;
   /** À appeler juste après qu'un nouveau segment a été persisté (voir RecorderEngine). */
   notifyNewSegments: () => void;
+  /** Voir `cancelNoteUploads`. */
+  cancelNote: (noteId: string) => Promise<void>;
+  /** Voir `restoreNoteUploads`. */
+  restoreNote: (noteId: string) => void;
+}
+
+/**
+ * À appeler AVANT de supprimer une note : coupe et attend ses envois dans cet
+ * onglet, puis seulement lancer le `DELETE`. Fonctionne aussi quand aucune file
+ * n'est montée (le contexte vaut alors `undefined`).
+ */
+export function cancelNoteUploads(noteId: string): Promise<void> {
+  return tabNoteCancellations.cancel(noteId);
+}
+
+/** À appeler si la suppression a échoué : la note repart dans la file. */
+export function restoreNoteUploads(noteId: string): void {
+  tabNoteCancellations.restore(noteId);
 }
 
 function getGlobalWindow(): WindowOnlineLike | undefined {
@@ -161,6 +180,8 @@ export function useUploadQueue(options: UseUploadQueueOptions = {}): UseUploadQu
       noteProgress,
       retrySegment: (segmentId: string) => void queue.retrySegment(segmentId),
       notifyNewSegments: () => void queue.wake(),
+      cancelNote: (noteId: string) => queue.cancelNote(noteId),
+      restoreNote: (noteId: string) => queue.restoreNote(noteId),
     }),
     [snapshot, noteProgress, queue],
   );
