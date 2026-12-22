@@ -78,6 +78,32 @@ export const ALLOWED_AUDIO_MIME_TYPES = [
 export const MAX_SEGMENT_BYTES = 25 * 1024 * 1024;
 
 /* -------------------------------------------------------------------------- */
+/* GET /api/config                                                             */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Configuration dont le client a besoin, lue **à l'exécution**. Session exigée.
+ *
+ * Remplace une détection précédente qui devinait le mode en envoyant une
+ * requête bidon et en interprétant le code d'erreur renvoyé. Déduire une
+ * configuration d'un code d'erreur se casse au premier changement de route, et
+ * personne ne fait le lien.
+ *
+ * **Jamais mise en cache** : `no-store`, et une règle `NetworkOnly` explicite
+ * dans le service worker. Vérifié en conditions réelles : la règle par défaut
+ * de `@serwist/next` met les `GET /api/*` en cache 24 h, de sorte qu'un serveur
+ * reconfiguré — ou même éteint — voyait le client resservir l'ancienne valeur
+ * en 200 et envoyer l'audio au mauvais endroit, en silence.
+ *
+ * Configuration invalide : 500 `SERVER_MISCONFIGURED`, `retryable: false`, et
+ * **aucun mode par défaut** — une installation mal configurée doit échouer
+ * bruyamment plutôt qu'enregistrer dans le vide.
+ */
+export interface ConfigResponseBody {
+  audioStorage: "local" | "vercel";
+}
+
+/* -------------------------------------------------------------------------- */
 /* POST /api/transcribe                                                        */
 /* -------------------------------------------------------------------------- */
 
