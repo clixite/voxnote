@@ -85,6 +85,80 @@ async function countFor(page: Page, noteId: string) {
 const doneSegments = async (page: Page) =>
   (await readDbSnapshot(page)).segments.filter((s) => s.status === "done").length;
 
+const markDocument = (page: Page) =>
+  page.evaluate(() => void ((window as unknown as { sameDocument: boolean }).sameDocument = true));
+const sameDocument = (page: Page) =>
+  page.evaluate(() => (window as unknown as { sameDocument?: boolean }).sameDocument === true);
+
+async function writeNoteText(page: Page, id: string, text: string): Promise<void> {
+  await page.evaluate(
+    async ([noteId, value]) => {
+      const db = await new Promise<IDBDatabase>((resolve) => {
+        const req = indexedDB.open("voxnote");
+        req.onsuccess = () => resolve(req.result);
+      });
+      const tx = db.transaction("notes", "readwrite");
+      const store = tx.objectStore("notes");
+      const get = store.get(noteId!);
+      get.onsuccess = () => store.put({ ...get.result, status: "done", text: value });
+      await new Promise((resolve) => (tx.oncomplete = resolve));
+      db.close();
+    },
+    [id, text],
+  );
+}
+
+/**
+ * Retient la demande de jeton jusqu'à `release()`. Enregistré après
+ * `installBlobPipelineMocks`, donc prioritaire, puis rend la main au mock.
+ */
+async function holdUploadToken(page: Page) {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let held = 0;
+  await page.route("**/api/blob/upload-token", async (route) => {
+    held += 1;
+    await gate;
+    await route.fallback();
+  });
+  return { release, held: () => held };
+}
+
+/** Journal ordonné de ce qui sort du navigateur pendant une suppression. */
+function recordTraffic(page: Page): string[] {
+  const log: string[] = [];
+  const label = (method: string, url: string) =>
+    url.includes("/api/blob/upload-token")
+      ? "jeton"
+      : url.startsWith("https://vercel.com/api/blob")
+        ? "PUT"
+        : method === "DELETE"
+          ? "DELETE"
+          : undefined;
+  page.on("request", (request) => {
+    const name = label(request.method(), request.url());
+    if (name) log.push(`${name}>`);
+  });
+  page.on("response", (response) => {
+    const name = label(response.request().method(), response.url());
+    if (name) log.push(`<${name}`);
+  });
+  return log;
+}
+
+const uploadBacklog = (): SeedNote => ({
+  id: "en-vol",
+  createdAt: BASE,
+  status: "processing",
+  segments: Array.from({ length: 5 }, (_, seq) => ({ seq, status: "local" as const })),
+});
+
+async function confirmDeletion(page: Page): Promise<void> {
+  const target = page.getByRole("listitem");
+  await target.getByRole("button", { name: /supprimer/i }).click();
+  await target.getByRole("button", { name: /confirmer/i }).click();
+}
+
 test.beforeEach(async ({ page, context, browserName }) => {
   // Le Chromium sans tête refuse le presse-papiers sans permission explicite ;
   // un vrai navigateur l'accorde sur un geste. WebKit ne connaît pas ces noms.
@@ -150,6 +224,9 @@ test.describe("Liste /notes", () => {
       doneNote("a-garder", ["Bravo un"], BASE - DAY),
     ]);
     await page.reload();
+    const draft = () =>
+      page.evaluate(() => window.localStorage.getItem("voxnote:note-draft:a-supprimer"));
+    await page.evaluate(() => window.localStorage.setItem("voxnote:note-draft:a-supprimer", "secret"));
 
     const target = row(page, "Alpha un");
     await target.getByRole("button", { name: /supprimer/i }).click();
@@ -164,6 +241,7 @@ test.describe("Liste /notes", () => {
     await expect.poll(() => countFor(page, "a-supprimer")).toEqual({ notes: 0, segments: 0, transcripts: 0 });
     expect(await countFor(page, "a-garder")).toEqual({ notes: 1, segments: 1, transcripts: 1 });
     expect(calls).toEqual(["DELETE /api/notes/a-supprimer"]);
+    expect(await draft()).toBeNull();
 
     await page.reload();
     await expect(page.getByRole("listitem")).toHaveCount(1);
@@ -275,13 +353,26 @@ test.describe("Vue /note/{id}", () => {
   });
 
   test("9 ter. édition puis rechargement avant le debounce : la frappe survit", async ({ page }) => {
-    test.fail(true, "BUG : l'écriture IndexedDB lancée au pagehide n'aboutit pas avant le déchargement.");
+    // Le debounce (500 ms) ne se déclenche jamais : sans cela, un rechargement
+    // un peu lent laisserait la sauvegarde normale faire réussir le test.
+    await page.addInitScript(() => {
+      const real = window.setTimeout.bind(window);
+      window.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) =>
+        delay === 500 ? 0 : real(handler, delay, ...args)) as typeof window.setTimeout;
+    });
     await seedNotes(page, [doneNote("vite", ["Texte d'origine"])]);
     await page.goto("/note/vite");
     await expect(textbox(page)).toHaveValue("Texte d'origine");
     await textbox(page).fill("Tapé puis rechargé aussitôt");
     await page.reload();
     await expect(textbox(page)).toHaveValue("Tapé puis rechargé aussitôt", { timeout: 4000 });
+    // Pas seulement réaffiché : écrit en base, puis le brouillon de secours retiré.
+    await expect
+      .poll(async () => (await readDbSnapshot(page)).notes[0]?.text)
+      .toBe("Tapé puis rechargé aussitôt");
+    await expect
+      .poll(() => page.evaluate(() => window.localStorage.getItem("voxnote:note-draft:vite")))
+      .toBeNull();
   });
 
   test("10. partage avec navigator.share : titre et texte entiers ; annulation silencieuse", async ({
@@ -515,7 +606,6 @@ test.describe("14. La file tourne hors de l'accueil", () => {
   });
 
   test("la liste reflète la fin du traitement sans rechargement", async ({ page }) => {
-    test.fail(true, "BUG : NoteList ne relit la base qu'au focus/visibilité, l'état affiché reste figé.");
     const mock = await installBlobPipelineMocks(page);
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
@@ -528,36 +618,146 @@ test.describe("14. La file tourne hors de l'accueil", () => {
     ]);
     await page.reload();
     await expect(page.getByRole("listitem")).toHaveCount(1);
+    await expect(row(page, "Résultat arrivé")).toHaveCount(0);
+    await markDocument(page);
     release();
     await expect.poll(async () => (await readDbSnapshot(page)).notes[0]?.status).toBe("done");
     await expect(row(page, "Résultat arrivé pendant la lecture")).toBeVisible({ timeout: 8_000 });
+    expect(await sameDocument(page)).toBe(true);
   });
 
-  test("supprimer pendant un envoi ne laisse pas partir d'audio après le DELETE", async ({ page }) => {
-    test.fail(true, "BUG RGPD : l'envoi en vol continue après la suppression serveur, audio orphelin.");
+  test("la liste relit aussi un changement que la file ne signale pas", async ({ page }) => {
+    await seedNotes(page, [{ id: "ailleurs", createdAt: BASE, status: "processing" }]);
+    await page.reload();
+    await expect(page.getByRole("listitem")).toHaveCount(1);
+    await markDocument(page);
+    // Écriture extérieure à la file (comme le ferait un autre onglet), sans focus.
+    await writeNoteText(page, "ailleurs", "Texte posé par un autre onglet");
+    await expect(row(page, "Texte posé par un autre onglet")).toBeVisible({ timeout: 8_000 });
+    expect(await sameDocument(page)).toBe(true);
+  });
+
+  test("supprimer pendant un envoi : le DELETE attend la fin du vol, aucun audio ne part", async ({
+    page,
+  }) => {
     const mock = await installBlobPipelineMocks(page);
-    mock.setTokenDelayMs(() => 4000);
-    let putsAtDelete = -1;
-    await page.route("**/api/notes/*", async (route) => {
-      putsAtDelete = mock.blobPutCallCount;
-      await route.fulfill({ status: 200, json: { deletedBlobs: 0 } });
-    });
+    const token = await holdUploadToken(page);
+    await page.route("**/api/notes/*", (route) =>
+      route.fulfill({ status: 200, json: { deletedBlobs: 0 } }),
+    );
+    await seedNotes(page, [uploadBacklog()]);
+    const traffic = recordTraffic(page);
+    await page.reload();
+    await expect.poll(token.held).toBe(3);
+
+    await confirmDeletion(page);
+    await expect(page.getByRole("button", { name: /suppression/i })).toBeDisabled();
+    // Tant que les jetons sont en vol, le DELETE ne doit PAS partir.
+    // Le journal couvre aussi un DELETE parti dès le clic, avant cette attente.
+    await page
+      .waitForRequest((r) => r.method() === "DELETE", { timeout: 2_000 })
+      .catch(() => undefined);
+    expect(traffic, "DELETE envoyé sans attendre les envois en vol").not.toContain("DELETE>");
+
+    token.release();
+    await expect(page.getByRole("listitem")).toHaveCount(0, { timeout: 15_000 });
+    // Aucun PUT après la suppression, ni nouveau jeton pour les segments restants.
+    const lateUpload = await page
+      .waitForRequest((r) => /upload-token|vercel\.com\/api\/blob/.test(r.url()), { timeout: 3_000 })
+      .then(() => true, () => false);
+    expect(lateUpload).toBe(false);
+
+    expect(traffic.filter((e) => e === "jeton>")).toHaveLength(3);
+    expect(traffic.filter((e) => e === "<jeton")).toHaveLength(3);
+    expect(traffic.filter((e) => e === "DELETE>")).toHaveLength(1);
+    expect(traffic.lastIndexOf("<jeton")).toBeLessThan(traffic.indexOf("DELETE>"));
+    expect(traffic).not.toContain("PUT>");
+    expect(mock.blobPutCallCount).toBe(0);
+    expect(await countFor(page, "en-vol")).toEqual({ notes: 0, segments: 0, transcripts: 0 });
+  });
+
+  test("suppression refusée pendant un envoi : la note repart sans rechargement", async ({ page }) => {
+    const mock = await installBlobPipelineMocks(page);
+    const token = await holdUploadToken(page);
+    await page.route("**/api/notes/*", (route) =>
+      route.fulfill({
+        status: 502,
+        json: apiError("Stockage indisponible.", true, "PROVIDER_UNAVAILABLE"),
+      }),
+    );
+    await seedNotes(page, [uploadBacklog()]);
+    await page.reload();
+    await expect.poll(token.held).toBe(3);
+    await markDocument(page);
+
+    await confirmDeletion(page);
+    token.release();
+    await expect(page.getByRole("listitem").getByRole("alert")).toBeVisible({ timeout: 15_000 });
+
+    await expect.poll(() => doneSegments(page), { timeout: 20_000 }).toBe(5);
+    expect(mock.blobPutCallCount).toBe(5);
+    expect(mock.transcribeCallCount).toBe(5);
+    expect((await countFor(page, "en-vol")).notes).toBe(1);
+    expect(await sameDocument(page)).toBe(true);
+  });
+
+  test("note supprimée : elle ne réapparaît pas aux relectures suivantes", async ({ page }) => {
+    await page.route("**/api/notes/*", (route) =>
+      route.fulfill({ status: 200, json: { deletedBlobs: 1 } }),
+    );
+    // La seconde note, non terminée et sans segment, maintient la relecture périodique.
     await seedNotes(page, [
-      { id: "en-vol", createdAt: BASE, status: "processing", segments: [{ seq: 0, status: "local" }] },
+      doneNote("partie", ["Alpha à supprimer"], BASE),
+      { id: "en-attente", createdAt: BASE - DAY, status: "processing" },
     ]);
     await page.reload();
-    await expect.poll(() => mock.tokenCallCount).toBe(1);
+    await expect(page.getByRole("listitem")).toHaveCount(2);
 
-    const target = page.getByRole("listitem");
+    const target = row(page, "Alpha à supprimer");
     await target.getByRole("button", { name: /supprimer/i }).click();
     await target.getByRole("button", { name: /confirmer/i }).click();
-    await expect(page.getByRole("listitem")).toHaveCount(0);
-    expect(putsAtDelete).toBe(0);
+    await expect(page.getByRole("listitem")).toHaveCount(1);
 
-    // Laisse au jeton le temps d'arriver : aucun PUT ne devrait suivre.
-    const orphan = await page
-      .waitForRequest("https://vercel.com/api/blob/**", { timeout: 8_000 })
+    // Surveille toute réapparition, même fugace, sur deux cycles de relecture.
+    await page.evaluate(() => {
+      const w = window as unknown as { reappeared: boolean };
+      w.reappeared = false;
+      new MutationObserver(() => {
+        if (document.querySelector('a[href="/note/partie"]')) w.reappeared = true;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await writeNoteText(page, "en-attente", "Relecture effectuée");
+    await expect(row(page, "Relecture effectuée")).toBeVisible({ timeout: 8_000 });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByRole("listitem")).toHaveCount(1);
+    expect(await page.evaluate(() => (window as unknown as { reappeared: boolean }).reappeared)).toBe(
+      false,
+    );
+  });
+
+  test("suppression depuis un onglet pendant un envoi dans un autre", async ({ page, context }) => {
+    test.fail(true, "Limite connue (cancellation.ts) : l'annulation ne porte que sur l'onglet courant.");
+    await installBlobPipelineMocks(page);
+    await seedNotes(page, [
+      { id: "partagee", createdAt: BASE, status: "processing", segments: [{ seq: 0, status: "local" }] },
+    ]);
+    const other = await context.newPage();
+    await installBlobPipelineMocks(other);
+    const token = await holdUploadToken(other);
+    await other.goto("/notes");
+    await expect.poll(token.held).toBe(1);
+
+    await page.route("**/api/notes/*", (route) =>
+      route.fulfill({ status: 200, json: { deletedBlobs: 0 } }),
+    );
+    await page.reload();
+    await confirmDeletion(page);
+    await expect(page.getByRole("listitem")).toHaveCount(0);
+
+    const orphan = other
+      .waitForRequest("https://vercel.com/api/blob/**", { timeout: 5_000 })
       .then(() => true, () => false);
-    expect(orphan, "audio envoyé au stockage après la suppression").toBe(false);
+    token.release();
+    expect(await orphan, "audio envoyé par l'autre onglet après la suppression").toBe(false);
   });
 });
