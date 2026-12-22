@@ -9,6 +9,10 @@ import {
 } from "@/components/activeRecordingMarker";
 import { createDeleteNote, type DeleteNoteFn } from "@/components/deleteNote";
 import { useSharedUploadQueue } from "@/components/UploadQueueSection";
+import {
+  getPendingDeletion,
+  type PendingDeletion,
+} from "@/components/pendingCleanup";
 import { createIndexedDbNoteStore } from "@/lib/store/indexeddb";
 import type { Note, NoteStore } from "@/types/notes";
 
@@ -30,6 +34,7 @@ export interface NoteListProps {
 interface Snapshot {
   notes: Note[];
   liveNoteId: string | undefined;
+  pendingDeletions: Record<string, PendingDeletion | undefined>;
 }
 
 export default function NoteList(props: NoteListProps) {
@@ -59,6 +64,9 @@ export default function NoteList(props: NoteListProps) {
         setSnapshot({
           notes: notes.filter((note) => !deletedIdsRef.current.has(note.id)),
           liveNoteId: getNoteRecordingElsewhere(),
+          pendingDeletions: Object.fromEntries(
+            notes.map((note) => [note.id, getPendingDeletion(note.id)]),
+          ),
         });
         setLoadFailed(false);
       },
@@ -132,7 +140,13 @@ export default function NoteList(props: NoteListProps) {
         "Cette note est en cours d'enregistrement dans un autre onglet. Arrête-le d'abord.",
       );
     }
-    await deleteNoteFn(noteId);
+    try {
+      await deleteNoteFn(noteId);
+    } catch (error) {
+      // La ligne doit dire où en est la suppression, même l'erreur refermée.
+      void load();
+      throw error;
+    }
   }
 
   function handleDeleted(noteId: string) {
@@ -202,6 +216,7 @@ export default function NoteList(props: NoteListProps) {
               note={note}
               segmentCount={segmentCounts[note.id]}
               isRecordingLive={snapshot?.liveNoteId === note.id}
+              pendingDeletion={snapshot?.pendingDeletions[note.id]}
               onDelete={handleDelete}
               onDeleted={handleDeleted}
             />

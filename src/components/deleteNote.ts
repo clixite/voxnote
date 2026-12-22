@@ -14,10 +14,16 @@
  * encore en vol pendant le `DELETE` déposerait ensuite un blob que le serveur
  * n'a pas listé, donc de l'audio orphelin.
  *
- * Une fois le serveur confirmé, la suppression est acquise : les envois ne sont
- * plus jamais relancés, et un nouvel essai ne fait que le nettoyage local.
+ * Les envois ne sont relancés que si le serveur a RÉPONDU par une erreur : il
+ * n'a alors rien supprimé. Sans réponse (coupure, abandon, délai dépassé),
+ * l'issue est inconnue et rien n'est renvoyé. Après un succès, la suppression
+ * est acquise et un nouvel essai ne fait que le nettoyage local.
  */
-import { forgetServerDeleted, listServerDeleted, markServerDeleted } from "@/components/pendingCleanup";
+import {
+  forgetPendingDeletion,
+  getPendingDeletion,
+  setPendingDeletion,
+} from "@/components/pendingCleanup";
 import { clearDraft } from "@/components/transcript/draftJournal";
 import { cancelNoteUploads, restoreNoteUploads } from "@/hooks/useUploadQueue";
 import type { ApiErrorBody } from "@/types/api";
@@ -25,8 +31,8 @@ import type { NoteStore } from "@/types/notes";
 
 export type DeleteNoteFn = (noteId: string) => Promise<void>;
 
-const NETWORK_ERROR_MESSAGE =
-  "Impossible de contacter le serveur pour supprimer cette note. Vérifie ta connexion, puis réessaie.";
+const UNCONFIRMED_MESSAGE =
+  "La suppression n'a pas pu être confirmée : l'audio est peut-être déjà supprimé du serveur, il ne sera pas renvoyé. Vérifie ta connexion, puis réessaie.";
 const GENERIC_ERROR_MESSAGE =
   "Impossible de supprimer cette note pour le moment. Réessaie dans un instant.";
 const UPLOAD_STUCK_MESSAGE =
@@ -36,6 +42,16 @@ const LOCAL_CLEANUP_MESSAGE =
 
 /** La demande de jeton d'envoi n'est pas interruptible : on n'attend pas indéfiniment. */
 export const CANCEL_UPLOADS_TIMEOUT_MS = 30_000;
+
+export const DELETE_TIMEOUT_MS = 30_000;
+
+/** Aucune réponse n'a tranché : le serveur a peut-être déjà supprimé l'audio. */
+export class UnconfirmedDeletionError extends Error {
+  constructor(detail?: string) {
+    super(detail ? `${UNCONFIRMED_MESSAGE} ${detail}` : UNCONFIRMED_MESSAGE);
+    this.name = "UnconfirmedDeletionError";
+  }
+}
 
 /** Le serveur a supprimé l'audio, seul l'effacement sur l'appareil reste à faire. */
 export class LocalCleanupError extends Error {
@@ -63,40 +79,66 @@ async function cancelUploadsWithin(noteId: string, timeoutMs: number): Promise<v
  * `getUserMedia` dans `useRecorder`) ; en production c'est `fetch` global.
  */
 export function createDeleteNote(store: NoteStore, fetchImpl: typeof fetch = fetch): DeleteNoteFn {
-  async function deleteOnServer(noteId: string): Promise<void> {
-    let response: Response;
+  /** `undefined` si le serveur a confirmé, sinon le message de son refus. */
+  async function deleteOnServer(noteId: string): Promise<string | undefined> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), DELETE_TIMEOUT_MS);
     try {
-      response = await fetchImpl(`/api/notes/${noteId}`, { method: "DELETE" });
-    } catch {
-      throw new Error(NETWORK_ERROR_MESSAGE);
-    }
+      let response: Response;
+      try {
+        response = await fetchImpl(`/api/notes/${noteId}`, {
+          method: "DELETE",
+          signal: controller.signal,
+        });
+      } catch {
+        throw new UnconfirmedDeletionError();
+      }
+      if (response.ok) return undefined;
 
-    if (!response.ok) {
-      let message = GENERIC_ERROR_MESSAGE;
       try {
         const body = (await response.json()) as Partial<ApiErrorBody>;
-        if (typeof body.message === "string" && body.message) message = body.message;
+        if (typeof body.message === "string" && body.message) return body.message;
       } catch {
         // Réponse sans corps JSON exploitable : message générique.
       }
-      throw new Error(message);
+      return GENERIC_ERROR_MESSAGE;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
+  /** Envois bloqués, puis `DELETE`. Ne rend la main que si le serveur a confirmé. */
+  async function deleteRemote(noteId: string): Promise<void> {
+    // Une tentative précédente restée sans réponse a pu aboutir : dès lors, plus
+    // aucun échec ne permet de relancer les envois.
+    const wasUnknown = getPendingDeletion(noteId) === "unconfirmed";
+    try {
+      await cancelUploadsWithin(noteId, CANCEL_UPLOADS_TIMEOUT_MS);
+    } catch (error) {
+      if (wasUnknown) throw new UnconfirmedDeletionError();
+      // Sans ça, la note resterait bloquée hors de la file jusqu'au rechargement.
+      restoreNoteUploads(noteId);
+      throw error;
+    }
+
+    // Écrit AVANT le départ : un rechargement pendant la requête laisse aussi l'issue inconnue.
+    setPendingDeletion(noteId, "unconfirmed");
+    const refusal = await deleteOnServer(noteId);
+    if (refusal !== undefined) {
+      if (wasUnknown) throw new UnconfirmedDeletionError(refusal);
+      forgetPendingDeletion(noteId);
+      restoreNoteUploads(noteId);
+      throw new Error(refusal);
+    }
+    setPendingDeletion(noteId, "confirmed");
+  }
+
   return async function deleteNote(noteId: string): Promise<void> {
-    if (listServerDeleted().includes(noteId)) {
+    if (getPendingDeletion(noteId) === "confirmed") {
       // Nouvel essai après un échec local : on maintient seulement le blocage.
       void cancelNoteUploads(noteId);
     } else {
-      try {
-        await cancelUploadsWithin(noteId, CANCEL_UPLOADS_TIMEOUT_MS);
-        await deleteOnServer(noteId);
-      } catch (error) {
-        // Sans ça, la note resterait bloquée hors de la file jusqu'au rechargement.
-        restoreNoteUploads(noteId);
-        throw error;
-      }
-      markServerDeleted(noteId);
+      await deleteRemote(noteId);
     }
 
     // RGPD : le brouillon de secours contient lui aussi le texte.
@@ -107,6 +149,6 @@ export function createDeleteNote(store: NoteStore, fetchImpl: typeof fetch = fet
       // Le détail technique (en anglais) n'aiderait personne à l'écran.
       throw new LocalCleanupError();
     }
-    forgetServerDeleted(noteId);
+    forgetPendingDeletion(noteId);
   };
 }

@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import DeleteNoteAction from "@/components/DeleteNoteAction";
 import { formatDuration } from "@/components/format";
+import type { PendingDeletion } from "@/components/pendingCleanup";
 import type { Note } from "@/types/notes";
 
 import { getNoteStateDisplay, getNoteTitle } from "./noteDisplay";
@@ -11,6 +12,8 @@ export interface NoteListItemProps {
   /** `undefined` tant que les segments de cette ligne n'ont pas été comptés. */
   segmentCount: number | undefined;
   isRecordingLive: boolean;
+  /** Suppression demandée mais pas terminée (voir pendingCleanup.ts). */
+  pendingDeletion?: PendingDeletion;
   onDelete: (noteId: string) => Promise<void>;
   onDeleted: (noteId: string) => void;
 }
@@ -19,6 +22,7 @@ export default function NoteListItem({
   note,
   segmentCount,
   isRecordingLive,
+  pendingDeletion,
   onDelete,
   onDeleted,
 }: NoteListItemProps) {
@@ -54,7 +58,15 @@ export default function NoteListItem({
         </span>
       </Link>
 
-      <div role="group" aria-label={`Suppression : ${title}`} className="flex flex-col">
+      <div role="group" aria-label={`Suppression : ${title}`} className="flex flex-col gap-2">
+        {pendingDeletion && (
+          <p className="rounded-lg border border-amber-500/60 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
+            {pendingDeletion === "confirmed"
+              ? "Audio supprimé du serveur, mais la note est encore sur cet appareil."
+              : "Suppression non confirmée : l'audio de cette note n'est plus envoyé."}{" "}
+            Relance la suppression pour terminer.
+          </p>
+        )}
         {isRecordingLive ? (
           <p className="px-2 text-sm text-slate-400">
             Suppression impossible tant que l&apos;enregistrement continue dans un autre onglet.

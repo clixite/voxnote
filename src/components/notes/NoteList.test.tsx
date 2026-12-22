@@ -98,7 +98,7 @@ describe("NoteList", () => {
     await confirmDeletion();
 
     expect(await screen.findByText(/pas encore de note/i)).toBeInTheDocument();
-    expect(fetchImpl).toHaveBeenCalledWith(`/api/notes/${note.id}`, { method: "DELETE" });
+    expect(fetchImpl).toHaveBeenCalledWith(`/api/notes/${note.id}`, expect.objectContaining({ method: "DELETE" }));
     expect(await store.getNote(note.id)).toBeUndefined();
     expect(screen.getByRole("heading", { name: "Mes notes" })).toHaveFocus();
   });
@@ -127,6 +127,22 @@ describe("NoteList", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Refus du serveur.");
     expect(screen.getByRole("listitem")).toBeInTheDocument();
     expect(await store.getNote(note.id)).toBeDefined();
+  });
+
+  it("explique une suppression restée sans réponse, aussi après rechargement", async () => {
+    const store = createMemoryNoteStore();
+    await store.createNote({ lang: "fr" });
+    const offline = vi.fn<typeof fetch>().mockRejectedValue(new TypeError("Failed to fetch"));
+    const first = render(<NoteList store={store} deleteNote={createDeleteNote(store, offline)} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /supprimer cette note/i }));
+    fireEvent.click(screen.getByRole("button", { name: /confirmer la suppression/i }));
+
+    expect(await screen.findByText(/suppression non confirmée/i)).toBeInTheDocument();
+
+    first.unmount();
+    render(<NoteList store={store} />);
+    expect(await screen.findByText(/suppression non confirmée/i)).toBeInTheDocument();
   });
 
   it("distingue une note enregistrée ailleurs et empêche sa suppression", async () => {

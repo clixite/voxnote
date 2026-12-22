@@ -2,8 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createFakeNoteStore } from "@/lib/recorder/test-utils";
 
-import { CANCEL_UPLOADS_TIMEOUT_MS, createDeleteNote, LocalCleanupError } from "./deleteNote";
-import { listServerDeleted } from "./pendingCleanup";
+import {
+  CANCEL_UPLOADS_TIMEOUT_MS,
+  createDeleteNote,
+  DELETE_TIMEOUT_MS,
+  LocalCleanupError,
+  UnconfirmedDeletionError,
+} from "./deleteNote";
+import { getPendingDeletion, listPendingDeletions } from "./pendingCleanup";
 
 const uploads = vi.hoisted(() => ({
   cancelNoteUploads: vi.fn<(noteId: string) => Promise<void>>(),
@@ -45,21 +51,62 @@ describe("createDeleteNote", () => {
     expect(uploads.restoreNoteUploads).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["la route répond en erreur", async () => jsonResponse(502, {})],
-    [
-      "le réseau est coupé",
-      async (): Promise<Response> => {
-        throw new TypeError("Failed to fetch");
-      },
-    ],
-  ])("relance les envois de la note si %s", async (_, respond) => {
+  it.each([401, 502])("réponse d'erreur %i : relance les envois", async (status) => {
     const store = createFakeNoteStore();
     const note = await store.createNote({ lang: "fr" });
+    const fetchImpl = vi.fn(async () => jsonResponse(status, {}));
 
-    await expect(createDeleteNote(store, vi.fn(respond))(note.id)).rejects.toThrow();
+    await expect(createDeleteNote(store, fetchImpl)(note.id)).rejects.toThrow(/réessaie/i);
 
     expect(uploads.restoreNoteUploads).toHaveBeenCalledWith(note.id);
+    expect(getPendingDeletion(note.id)).toBeUndefined();
+  });
+
+  it("aucune réponse : ne relance rien, et une erreur au nouvel essai non plus", async () => {
+    const store = createFakeNoteStore();
+    const note = await store.createNote({ lang: "fr" });
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(jsonResponse(502, {}))
+      .mockResolvedValueOnce(jsonResponse(200, { deletedBlobs: 0 }));
+    const deleteNote = createDeleteNote(store, fetchImpl);
+
+    await expect(deleteNote(note.id)).rejects.toThrow(UnconfirmedDeletionError);
+    await expect(deleteNote(note.id)).rejects.toThrow(UnconfirmedDeletionError);
+
+    expect(uploads.restoreNoteUploads).not.toHaveBeenCalled();
+    expect(getPendingDeletion(note.id)).toBe("unconfirmed");
+    expect(await store.getNote(note.id)).toBeDefined();
+
+    await deleteNote(note.id);
+    expect(await store.getNote(note.id)).toBeUndefined();
+    expect(getPendingDeletion(note.id)).toBeUndefined();
+  });
+
+  it("délai dépassé : interrompt le DELETE sans relancer les envois", async () => {
+    const store = createFakeNoteStore();
+    const note = await store.createNote({ lang: "fr" });
+    const fetchImpl = vi.fn(
+      (_: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted")));
+        }),
+    );
+
+    vi.useFakeTimers();
+    try {
+      const rejection = expect(createDeleteNote(store, fetchImpl)(note.id)).rejects.toThrow(
+        UnconfirmedDeletionError,
+      );
+      await vi.advanceTimersByTimeAsync(DELETE_TIMEOUT_MS);
+      await rejection;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(uploads.restoreNoteUploads).not.toHaveBeenCalled();
+    expect(getPendingDeletion(note.id)).toBe("unconfirmed");
   });
 
   it("supprime en local seulement après un succès serveur, dans cet ordre", async () => {
@@ -136,7 +183,7 @@ describe("createDeleteNote", () => {
     expect((failure as Error).message).toMatch(/bien été supprimé du serveur/);
     expect((failure as Error).message).not.toMatch(/Indexed Database/);
     expect(uploads.restoreNoteUploads).not.toHaveBeenCalled();
-    expect(listServerDeleted()).toContain(note.id);
+    expect(listPendingDeletions()).toContain(note.id);
 
     // Nouvel essai, y compris depuis une nouvelle instance : local seulement.
     await createDeleteNote(store, fetchImpl as unknown as typeof fetch)(note.id);
@@ -144,7 +191,7 @@ describe("createDeleteNote", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(await store.getNote(note.id)).toBeUndefined();
     expect(uploads.restoreNoteUploads).not.toHaveBeenCalled();
-    expect(listServerDeleted()).not.toContain(note.id);
+    expect(listPendingDeletions()).not.toContain(note.id);
   });
 
   it("abandonne sans DELETE si un envoi en cours ne se termine jamais", async () => {

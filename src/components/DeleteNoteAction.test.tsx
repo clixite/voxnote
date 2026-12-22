@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { LocalCleanupError } from "./deleteNote";
+import { LocalCleanupError, UnconfirmedDeletionError } from "./deleteNote";
 import DeleteNoteAction from "./DeleteNoteAction";
 
 describe("DeleteNoteAction", () => {
@@ -68,6 +68,20 @@ describe("DeleteNoteAction", () => {
     expect(alert).not.toHaveTextContent(/restent intacts/i);
     expect(screen.getByRole("button", { name: /réessayer/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /fermer/i })).toBeInTheDocument();
+  });
+
+  it("ne prétend pas que tout est intact quand le serveur n'a pas répondu", async () => {
+    const onDelete = vi.fn(async () => {
+      throw new UnconfirmedDeletionError();
+    });
+    render(<DeleteNoteAction noteId="note-1" onDelete={onDelete} onDeleted={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /supprimer cette note/i }));
+    fireEvent.click(screen.getByRole("button", { name: /confirmer la suppression/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/pas pu être confirmée/i);
+    expect(alert).not.toHaveTextContent(/restent intacts/i);
   });
 
   it("permet de réessayer après un échec", async () => {

@@ -1,24 +1,29 @@
 /**
- * Notes dont le serveur a confirmé la suppression mais dont la copie locale
- * n'est pas encore effacée. La suppression est acquise : leurs envois ne
- * doivent plus jamais repartir, même après un rechargement.
+ * Suppressions demandées mais pas terminées. Les envois de ces notes ne doivent
+ * plus repartir, même après un rechargement : quand l'issue est inconnue, on
+ * choisit l'option qui ne remet pas de données en ligne.
  *
- * `localStorage` et non IndexedDB : c'est précisément IndexedDB qui vient de
- * lâcher quand on écrit ici. La copie mémoire couvre un stockage bloqué.
+ * - `unconfirmed` : le `DELETE` est parti, aucune réponse ne l'a tranché ;
+ * - `confirmed` : audio supprimé du serveur, copie locale encore là.
+ *
+ * `localStorage` et non IndexedDB : c'est parfois IndexedDB qui vient de lâcher
+ * quand on écrit ici. La copie mémoire couvre un stockage bloqué.
  */
-const PREFIX = "voxnote:server-deleted:";
-const inMemory = new Set<string>();
+export type PendingDeletion = "unconfirmed" | "confirmed";
 
-export function markServerDeleted(noteId: string): void {
-  inMemory.add(noteId);
+const PREFIX = "voxnote:pending-deletion:";
+const inMemory = new Map<string, PendingDeletion>();
+
+export function setPendingDeletion(noteId: string, state: PendingDeletion): void {
+  inMemory.set(noteId, state);
   try {
-    window.localStorage.setItem(PREFIX + noteId, "1");
+    window.localStorage.setItem(PREFIX + noteId, state);
   } catch {
     // Quota ou stockage bloqué.
   }
 }
 
-export function forgetServerDeleted(noteId: string): void {
+export function forgetPendingDeletion(noteId: string): void {
   inMemory.delete(noteId);
   try {
     window.localStorage.removeItem(PREFIX + noteId);
@@ -27,8 +32,18 @@ export function forgetServerDeleted(noteId: string): void {
   }
 }
 
-export function listServerDeleted(): string[] {
-  const ids = new Set(inMemory);
+export function getPendingDeletion(noteId: string): PendingDeletion | undefined {
+  try {
+    const stored = window.localStorage.getItem(PREFIX + noteId);
+    if (stored === "unconfirmed" || stored === "confirmed") return stored;
+  } catch {
+    // idem
+  }
+  return inMemory.get(noteId);
+}
+
+export function listPendingDeletions(): string[] {
+  const ids = new Set(inMemory.keys());
   try {
     for (const key of Object.keys(window.localStorage)) {
       if (key.startsWith(PREFIX)) ids.add(key.slice(PREFIX.length));

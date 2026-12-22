@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { LocalCleanupError } from "@/components/deleteNote";
+import { LocalCleanupError, UnconfirmedDeletionError } from "@/components/deleteNote";
 
 export interface DeleteNoteActionProps {
   noteId: string;
@@ -22,14 +22,15 @@ const FALLBACK_ERROR_MESSAGE =
  * seul tap — un premier appui révèle une confirmation explicite avant toute
  * action. `onDelete` porte l'ordre contractuel serveur-puis-local (voir
  * deleteNote.ts) : si elle rejette, cette action l'affiche en erreur plutôt
- * que de faire disparaître la note. Avec `LocalCleanupError`, le serveur a déjà
- * supprimé l'audio et le message ne doit pas prétendre le contraire.
+ * que de faire disparaître la note. Avec `LocalCleanupError` ou
+ * `UnconfirmedDeletionError`, l'audio est (peut-être) déjà supprimé : le message
+ * ne doit pas prétendre le contraire.
  */
 export default function DeleteNoteAction({ noteId, onDelete, onDeleted }: DeleteNoteActionProps) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [errorMessage, setErrorMessage] = useState<string | undefined>(undefined);
 
-  const [serverDeleted, setServerDeleted] = useState(false);
+  const [maybeDeleted, setMaybeDeleted] = useState(false);
 
   async function handleConfirm() {
     setPhase("deleting");
@@ -39,7 +40,9 @@ export default function DeleteNoteAction({ noteId, onDelete, onDeleted }: Delete
       onDeleted(noteId);
     } catch (rawError) {
       setPhase("error");
-      setServerDeleted(rawError instanceof LocalCleanupError);
+      setMaybeDeleted(
+        rawError instanceof LocalCleanupError || rawError instanceof UnconfirmedDeletionError,
+      );
       setErrorMessage(rawError instanceof Error ? rawError.message : FALLBACK_ERROR_MESSAGE);
     }
   }
@@ -66,7 +69,7 @@ export default function DeleteNoteAction({ noteId, onDelete, onDeleted }: Delete
           <span className="font-semibold">Erreur : </span>
           {errorMessage}
         </p>
-        {!serverDeleted && (
+        {!maybeDeleted && (
           <p className="text-red-300/90">
             Rien n&apos;a été supprimé : la note et son audio restent intacts.
           </p>
@@ -84,7 +87,7 @@ export default function DeleteNoteAction({ noteId, onDelete, onDeleted }: Delete
             onClick={() => setPhase("idle")}
             className="min-h-14 rounded-full border border-slate-500 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-slate-500/10"
           >
-            {serverDeleted ? "Fermer" : "Annuler"}
+            {maybeDeleted ? "Fermer" : "Annuler"}
           </button>
         </div>
       </div>

@@ -6,7 +6,7 @@ import { createMemoryNoteStore } from "@/lib/store/memory";
 import type { QueueSegmentContext } from "@/lib/upload/queue";
 import type { NoteStore } from "@/types/notes";
 
-import { forgetServerDeleted, markServerDeleted } from "./pendingCleanup";
+import { forgetPendingDeletion, setPendingDeletion } from "./pendingCleanup";
 import UploadQueueSection, {
   UploadQueueProvider,
   type UploadQueueOptionsProps,
@@ -144,11 +144,11 @@ describe("UploadQueueSection", () => {
 });
 
 describe("UploadQueueProvider", () => {
-  it("n'envoie jamais une note déjà supprimée sur le serveur, même après rechargement", async () => {
+  it("n'envoie jamais une note à la suppression non terminée, même après rechargement", async () => {
     const store = createMemoryNoteStore();
     const deleted = await seedPendingNote(store);
     const kept = await seedPendingNote(store);
-    markServerDeleted(deleted.id);
+    setPendingDeletion(deleted.id, "unconfirmed");
     const transport = fakeTransport();
 
     render(section(store, transport, null));
@@ -156,7 +156,7 @@ describe("UploadQueueProvider", () => {
     await waitFor(() => expect(transport.transcribeSegment).toHaveBeenCalledTimes(1));
     await act(() => delay(50));
     expect(transport.uploadSegment.mock.calls.map(([ctx]) => ctx.noteId)).toEqual([kept.id]);
-    forgetServerDeleted(deleted.id);
+    forgetPendingDeletion(deleted.id);
   });
 
   afterEach(() => {

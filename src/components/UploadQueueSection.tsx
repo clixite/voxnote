@@ -42,7 +42,7 @@ import {
 } from "./activeRecordingMarker";
 import { finalizeNote } from "./finalizeNote";
 import OfflineQueueBanner from "./OfflineQueueBanner";
-import { listServerDeleted } from "./pendingCleanup";
+import { listPendingDeletions } from "./pendingCleanup";
 import UploadProgress from "./UploadProgress";
 
 /** Mêmes pages publiques que le middleware : aucune file ni lecture de notes. */
@@ -117,9 +117,9 @@ function QueueRunner({
   ...options
 }: QueueRunnerProps) {
   const [store] = useState<NoteStore>(() => injectedStore ?? createIndexedDbNoteStore());
-  // Avant le démarrage de la file : une note déjà supprimée sur le serveur mais
-  // encore présente ici (effacement local raté) ne doit jamais être renvoyée.
-  useState(() => listServerDeleted().forEach((id) => void cancelNoteUploads(id)));
+  // Avant le démarrage de la file : une note dont la suppression n'est pas
+  // terminée ne doit jamais être renvoyée.
+  useState(() => listPendingDeletions().forEach((id) => void cancelNoteUploads(id)));
   const queue = useUploadQueue({ ...options, store, noteId, paused });
 
   useEffect(() => {
