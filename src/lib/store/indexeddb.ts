@@ -183,8 +183,14 @@ export function createIndexedDbNoteStore(
       patch: Partial<Omit<Note, "id">>,
     ): Promise<Note> {
       const db = await getDb();
-      const existing = await db.get("notes", id);
+      // Lecture et écriture dans UNE transaction (voir `claimSegment`) : en
+      // deux temps, un écrivain concurrent (texte corrigé, file d'envoi,
+      // résumé, autre onglet) verrait son champ écrasé, et une note supprimée
+      // entre les deux serait réécrite.
+      const tx = db.transaction("notes", "readwrite");
+      const existing = await tx.store.get(id);
       if (!existing) {
+        await tx.done;
         throw new NoteNotFoundError(id);
       }
       const updated: Note = {
@@ -193,7 +199,7 @@ export function createIndexedDbNoteStore(
         id: existing.id,
         updatedAt: patch.updatedAt ?? Date.now(),
       };
-      await db.put("notes", updated);
+      await Promise.all([tx.store.put(updated), tx.done]);
       return updated;
     },
 
@@ -272,12 +278,16 @@ export function createIndexedDbNoteStore(
       patch: Partial<Omit<Segment, "id" | "noteId" | "seq">>,
     ): Promise<Segment> {
       const db = await getDb();
-      const existing = await db.get("segments", id);
+      // Une seule transaction, comme `updateNote` : sinon une écriture
+      // concurrente d'un `deleteNote` ferait réapparaître l'audio effacé.
+      const tx = db.transaction("segments", "readwrite");
+      const existing = await tx.store.get(id);
       if (!existing) {
+        await tx.done;
         throw new SegmentNotFoundError(id);
       }
       const updated: StoredSegment = { ...existing, ...patch, id: existing.id };
-      await db.put("segments", updated);
+      await Promise.all([tx.store.put(updated), tx.done]);
       return toPublicSegment(updated);
     },
 

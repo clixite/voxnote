@@ -92,6 +92,9 @@ export function createMemoryNoteStore(
       id: string,
       patch: Partial<Omit<Note, "id">>,
     ): Promise<Note> {
+      // Aucun `await` entre la lecture et l'écriture : c'est l'équivalent de la
+      // transaction unique d'`indexeddb.ts`. Ne pas en introduire.
+      // Vaut aussi pour `updateSegment`.
       const existing = notes.get(id);
       if (!existing) {
         throw new NoteNotFoundError(id);

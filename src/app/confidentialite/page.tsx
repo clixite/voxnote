@@ -33,8 +33,14 @@ export default function ConfidentialitePage() {
         <p className="text-body text-ink-muted">
           VoxNote est protégée par un mot de passe unique, partagé avec un
           nombre restreint de personnes. Il n&apos;y a ni compte individuel,
-          ni inscription, ni identifiant nominatif : on sait seulement
-          qu&apos;une personne connaissait le mot de passe, pas laquelle.
+          ni inscription, ni identifiant nominatif : VoxNote ne sait pas qui
+          a saisi le mot de passe.
+        </p>
+        <p className="text-body text-ink-muted">
+          Tes notes sont conservées dans le navigateur, sans chiffrement
+          propre à VoxNote, et la déconnexion ne les efface pas. Sur un
+          appareil partagé, toute personne qui utilise le même navigateur et
+          connaît le mot de passe peut les lire.
         </p>
       </section>
 
@@ -45,16 +51,16 @@ export default function ConfidentialitePage() {
         <p className="text-body text-ink-muted">
           Après avoir saisi le mot de passe, un cookie nommé{" "}
           <strong className="text-ink font-semibold">vox_session</strong>{" "}
-          est déposé sur ton appareil. Il ne contient aucune donnée
-          personnelle : ni email, ni nom, ni identifiant. Il contient
-          seulement une signature qui prouve que le mot de passe a été saisi
-          correctement.
+          est déposé sur ton appareil. Il ne contient ni e-mail, ni nom, ni
+          identifiant : seulement ses dates de création et d&apos;expiration,
+          une empreinte liée à la version du mot de passe et une signature qui
+          prouve que le mot de passe a été saisi correctement.
         </p>
         <p className="text-body text-ink-muted">
           Ce cookie dure{" "}
           <strong className="text-ink font-semibold">30 jours</strong>.
-          Après ce délai, tu devras ressaisir le mot de passe. Il est
-          supprimé immédiatement si tu te déconnectes.
+          Après ce délai, ou si le mot de passe change, tu devras le
+          ressaisir. Il est supprimé immédiatement si tu te déconnectes.
         </p>
         <p className="text-body text-ink-muted">
           Ce cookie est strictement nécessaire au fonctionnement de
@@ -64,32 +70,59 @@ export default function ConfidentialitePage() {
         </p>
       </section>
 
+      <section aria-labelledby="autres" className="flex flex-col gap-2">
+        <h2 id="autres" className="text-title font-semibold">
+          Enregistrer d&apos;autres personnes
+        </h2>
+        <p className="notice tone-warn block">
+          <strong>
+            Préviens les personnes avant de les enregistrer, et demande leur
+            accord quand c&apos;est nécessaire.
+          </strong>{" "}
+          VoxNote ne les avertit pas à ta place.
+        </p>
+        <p className="text-body text-ink-muted">
+          Le micro capte les voix autour de toi. Sur un ordinateur, avec un
+          navigateur compatible comme Chrome ou Edge, VoxNote peut aussi
+          enregistrer le son de l&apos;ordinateur, seul ou avec le micro : les
+          participants d&apos;une réunion en ligne, une vidéo, mais aussi les
+          autres sons joués pendant le partage. L&apos;image de l&apos;écran
+          n&apos;est ni enregistrée ni envoyée.
+        </p>
+        <p className="text-body text-ink-muted">
+          Enregistrer quelqu&apos;un sans l&apos;en informer n&apos;est pas
+          anodin, en particulier au travail : la loi ou les règles de ton
+          organisation peuvent l&apos;interdire. Leurs paroles suivent ensuite
+          le même chemin que les tiennes, décrit ci-dessous.
+        </p>
+      </section>
+
       <section aria-labelledby="donnees" className="flex flex-col gap-2">
         <h2 id="donnees" className="text-title font-semibold">
-          Ce qui est enregistré
+          Ce qui reste sur ton appareil
         </h2>
         <ul className="text-body text-ink-muted list-disc space-y-2 pl-5">
           <li>
-            L&apos;audio de tes mémos vocaux, dans le navigateur de
-            l&apos;appareil utilisé et, le temps de la conservation décrite plus
-            bas, sur le serveur.
+            L&apos;audio de tes enregistrements, y compris après la
+            transcription.
           </li>
+          <li>Le texte transcrit, avec tes corrections.</li>
           <li>
-            Le texte transcrit, avec tes corrections, qui reste stocké dans le
-            navigateur de ce même appareil (aucune synchronisation entre
-            appareils).
+            Les résumés que tu as demandés, avec tes retouches.
           </li>
         </ul>
         <p className="text-body text-ink-muted">
-          Quand tu corriges un texte, une copie de secours de la saisie en cours
-          est aussi placée dans un second espace du navigateur (le stockage
-          local). Elle contient le texte de la note et sert à ne pas perdre tes
-          dernières frappes si la page se ferme ou se recharge avant la fin de
-          l&apos;enregistrement. Elle est retirée dès que le texte est bien
-          enregistré, en général en moins d&apos;une seconde. Si
-          l&apos;enregistrement n&apos;aboutit pas, elle reste jusqu&apos;à la
-          prochaine réouverture de la note, où elle est reprise. Supprimer la
-          note l&apos;efface aussi.
+          Tout cela est conservé dans le navigateur que tu utilises. Il n&apos;y
+          a aucune synchronisation entre appareils.
+        </p>
+        <p className="text-body text-ink-muted">
+          Quand tu corriges un texte ou retouches un résumé, une copie de
+          secours de la saisie en cours est aussi placée dans un second espace
+          du navigateur (le stockage local), pour ne pas perdre tes dernières
+          frappes si la page se ferme ou se recharge. Elle est retirée dès que
+          la saisie est bien enregistrée, en général en moins d&apos;une
+          seconde. Sinon, elle reste jusqu&apos;à la prochaine ouverture de la
+          note, où elle est reprise.
         </p>
       </section>
 
@@ -98,17 +131,45 @@ export default function ConfidentialitePage() {
           Où va l&apos;audio
         </h2>
         <p className="text-body text-ink-muted">
-          Chaque enregistrement est envoyé directement à un espace de
-          stockage temporaire (Vercel Blob), puis transmis à un service de
-          transcription externe. Par défaut, ce service est{" "}
-          <strong className="text-ink font-semibold">Groq</strong>, dont
-          les serveurs de traitement sont situés aux{" "}
+          L&apos;envoi et la transcription sont automatiques, dès que le réseau
+          est disponible. L&apos;audio est d&apos;abord déposé dans un stockage
+          temporaire et privé : sur le serveur de VoxNote ou chez Vercel
+          (service Vercel Blob), selon l&apos;installation. Il est ensuite
+          transmis à un service de transcription externe.
+        </p>
+        <p className="text-body text-ink-muted">
+          Par défaut, ce service est{" "}
+          <strong className="text-ink font-semibold">Groq</strong>, dont les
+          serveurs de traitement sont situés aux{" "}
+          <strong className="text-ink font-semibold">États-Unis</strong>. La
+          personne qui administre VoxNote peut choisir à la place OpenAI
+          (États-Unis) ou Gladia (Union européenne).
+        </p>
+        <p className="text-body text-ink-muted">
+          Un passage où aucun son n&apos;est détecté n&apos;est ni envoyé ni
+          transcrit, sauf si tu choisis « Transcrire quand même ».
+        </p>
+      </section>
+
+      <section aria-labelledby="resume" className="flex flex-col gap-2">
+        <h2 id="resume" className="text-title font-semibold">
+          Où va le texte quand tu demandes un résumé
+        </h2>
+        <p className="text-body text-ink-muted">
           <strong className="text-ink font-semibold">
+            Le texte de la note, avec tes corrections, est envoyé à Groq, aux
             États-Unis
           </strong>
-          . L&apos;audio n&apos;est utilisé que pour produire le texte ; il
-          n&apos;est ni republié, ni utilisé à d&apos;autres fins par
-          VoxNote.
+          , en passant par le serveur de VoxNote. C&apos;est le cas même si la
+          transcription est confiée à un autre service. Pour une réunion, il
+          s&apos;agit du contenu des échanges, en clair : noms, chiffres,
+          décisions, tout ce qui a été dit.
+        </p>
+        <p className="text-body text-ink-muted">
+          Cet envoi n&apos;a lieu que si tu demandes un résumé, et il a lieu à
+          nouveau à chaque nouvelle demande. VoxNote ne conserve sur son
+          serveur ni le texte envoyé ni le résumé. Si tu ne veux pas que ce
+          contenu sorte, ne demande pas de résumé.
         </p>
       </section>
 
@@ -120,8 +181,19 @@ export default function ConfidentialitePage() {
           L&apos;audio stocké côté serveur est supprimé automatiquement après{" "}
           <strong className="text-ink font-semibold">7 jours</strong>, au
           passage suivant d&apos;une purge quotidienne. Sur ton appareil,
-          l&apos;audio et le texte n&apos;ont pas de durée de conservation
-          imposée : ils restent tant que tu ne supprimes pas la note.
+          l&apos;audio, le texte et les résumés restent tant que tu ne
+          supprimes pas la note.
+        </p>
+        <p className="text-body text-ink-muted">
+          Ce n&apos;est pas une sauvegarde garantie : le navigateur peut effacer
+          ces données, par exemple en navigation privée, quand la place manque,
+          ou sur iPhone après une période sans utilisation. Exporte ce qui
+          compte.
+        </p>
+        <p className="text-body text-ink-muted">
+          Les services externes (Groq, OpenAI, Gladia) appliquent leurs propres
+          règles de conservation à ce qu&apos;ils reçoivent. VoxNote ne les
+          maîtrise pas.
         </p>
       </section>
 
@@ -131,8 +203,8 @@ export default function ConfidentialitePage() {
         </h2>
         <p className="text-body text-ink-muted">
           Supprimer une note efface l&apos;audio (côté serveur et dans le
-          navigateur) et le texte, copie de secours comprise. Les deux côtés
-          sont liés :
+          navigateur), le texte et le résumé, copies de secours comprises. Les
+          deux côtés sont liés :
           si l&apos;effacement du serveur échoue, la note n&apos;est pas
           retirée de ton appareil et reste affichée en erreur, pour que tu
           puisses réessayer plutôt que de la croire supprimée à tort.
@@ -147,7 +219,9 @@ export default function ConfidentialitePage() {
         </p>
         <p className="text-body text-ink-muted">
           Ce que tu as copié, partagé, envoyé par e-mail ou exporté sort de
-          VoxNote : la suppression d&apos;une note ne l&apos;efface pas.
+          VoxNote : la suppression d&apos;une note ne l&apos;efface pas. Elle
+          n&apos;efface pas non plus ce qu&apos;un service externe a déjà
+          reçu.
         </p>
         <p className="text-body text-ink-muted">
           Vider les données de site du navigateur supprime également toutes
@@ -157,17 +231,33 @@ export default function ConfidentialitePage() {
         </p>
       </section>
 
-      <section aria-labelledby="suivi" className="flex flex-col gap-2">
-        <h2 id="suivi" className="text-title font-semibold">
-          Aucun suivi supplémentaire
+      <section aria-labelledby="technique" className="flex flex-col gap-2">
+        <h2 id="technique" className="text-title font-semibold">
+          Données techniques
         </h2>
         <p className="text-body text-ink-muted">
-          VoxNote n&apos;utilise aucun autre cookie et aucun outil de mesure
-          d&apos;audience ou de suivi. Le navigateur garde aussi de petits
-          repères techniques (la note en cours d&apos;enregistrement, un
-          identifiant d&apos;onglet) qui restent sur ton appareil et ne
-          servent qu&apos;à reprendre un enregistrement interrompu et à éviter
-          les conflits entre onglets.
+          Pour limiter les abus (essais de mot de passe, envois, transcriptions
+          et résumés en rafale), le serveur retient temporairement en mémoire
+          l&apos;adresse IP d&apos;où viennent les demandes. L&apos;hébergement
+          peut aussi tenir des journaux techniques (adresse IP, heure, page
+          demandée). En cas d&apos;erreur, le serveur note un message technique,
+          avec selon le cas l&apos;identifiant de la note concernée.
+        </p>
+        <p className="text-body text-ink-muted">
+          Le navigateur garde aussi de petits repères sur ton appareil : la note
+          en cours d&apos;enregistrement, un identifiant d&apos;onglet, les
+          passages sans son que tu as demandé à transcrire et les suppressions
+          à terminer. Ils ne contiennent ni audio ni texte.
+        </p>
+      </section>
+
+      <section aria-labelledby="suivi" className="flex flex-col gap-2">
+        <h2 id="suivi" className="text-title font-semibold">
+          Aucun suivi
+        </h2>
+        <p className="text-body text-ink-muted">
+          VoxNote n&apos;utilise aucun autre cookie, ni aucun outil de mesure
+          d&apos;audience, de publicité ou de suivi.
         </p>
       </section>
 

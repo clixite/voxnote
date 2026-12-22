@@ -102,6 +102,83 @@ describe.each(implementations)("NoteStore — %s", (_name, createStore) => {
     ).rejects.toBeInstanceOf(NoteNotFoundError);
   });
 
+  // Trois écrivains (texte corrigé, file d'envoi, résumé) peuvent viser la même
+  // note au même instant : aucun ne doit écraser l'écriture d'un autre.
+  it("deux updateNote concurrents sur des champs différents survivent tous les deux", async () => {
+    const store = createStore();
+    const note = await store.createNote({ lang: "fr" });
+    const summary = {
+      template: "reunion" as const,
+      text: "Résumé",
+      lang: "fr" as const,
+      model: "modele",
+      createdAt: 1,
+    };
+
+    // Aucun `await` entre les deux appels : les deux sont réellement en vol.
+    await Promise.all([
+      store.updateNote(note.id, { text: "Ma correction", textEdited: true }),
+      store.updateNote(note.id, { summary }),
+    ]);
+
+    const found = await store.getNote(note.id);
+    expect(found?.text).toBe("Ma correction");
+    expect(found?.textEdited).toBe(true);
+    expect(found?.summary).toEqual(summary);
+  });
+
+  it("un updateNote concurrent d'un deleteNote ne ressuscite pas la note", async () => {
+    const store = createStore();
+    const note = await store.createNote({ lang: "fr" });
+
+    await Promise.allSettled([
+      store.updateNote(note.id, { text: "tardif" }),
+      store.deleteNote(note.id),
+    ]);
+
+    await expect(store.getNote(note.id)).resolves.toBeUndefined();
+  });
+
+  it("deux updateSegment concurrents sur des champs différents survivent tous les deux", async () => {
+    const store = createStore();
+    const note = await store.createNote({ lang: "fr" });
+    const segment = await store.appendSegment({
+      noteId: note.id,
+      seq: 0,
+      blob: new Blob(["x"]),
+      mimeType: "audio/webm",
+      durationMs: 1000,
+    });
+
+    await Promise.all([
+      store.updateSegment(segment.id, { blobUrl: "https://blob.example/x" }),
+      store.updateSegment(segment.id, { attempts: 2 }),
+    ]);
+
+    const [found] = await store.listSegments(note.id);
+    expect(found?.blobUrl).toBe("https://blob.example/x");
+    expect(found?.attempts).toBe(2);
+  });
+
+  it("un updateSegment concurrent d'un deleteNote ne ressuscite pas l'audio", async () => {
+    const store = createStore();
+    const note = await store.createNote({ lang: "fr" });
+    const segment = await store.appendSegment({
+      noteId: note.id,
+      seq: 0,
+      blob: new Blob(["x"]),
+      mimeType: "audio/webm",
+      durationMs: 1000,
+    });
+
+    await Promise.allSettled([
+      store.updateSegment(segment.id, { status: "uploaded" }),
+      store.deleteNote(note.id),
+    ]);
+
+    await expect(store.listSegments(note.id)).resolves.toEqual([]);
+  });
+
   it("getNote sur une note inexistante résout undefined", async () => {
     const store = createStore();
     await expect(store.getNote("absente")).resolves.toBeUndefined();
