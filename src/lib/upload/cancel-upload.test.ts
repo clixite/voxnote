@@ -26,9 +26,8 @@ async function startServer() {
   const pendingTokens: ServerResponse[] = [];
   const server = createServer((request, response) => {
     request.resume();
-    if (request.url === "/api/audio/probe/0") {
-      response.statusCode = 404;
-      response.end(JSON.stringify({ error: "BAD_REQUEST", message: "x", retryable: false }));
+    if (request.url === "/api/config") {
+      response.end(JSON.stringify({ audioStorage: "vercel" }));
       return;
     }
     received.push(`${request.method} ${request.url}`);

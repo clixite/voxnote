@@ -22,17 +22,14 @@ describe("blobPathnameFor", () => {
   });
 });
 
-/** Réponse de la sonde de mode sur un serveur Vercel. */
-function vercelProbeResponse(): Response {
-  return new Response(
-    JSON.stringify({ error: "BAD_REQUEST", message: "indisponible", retryable: false }),
-    { status: 404 },
-  );
+/** Réponse de `/api/config` sur un serveur Vercel. */
+function vercelConfigResponse(): Response {
+  return new Response(JSON.stringify({ audioStorage: "vercel" }));
 }
 
 describe("uploadSegmentBlob (Vercel)", () => {
   beforeEach(() => {
-    vi.stubGlobal("fetch", vi.fn(async () => vercelProbeResponse()));
+    vi.stubGlobal("fetch", vi.fn(async () => vercelConfigResponse()));
   });
 
   afterEach(() => {
@@ -188,7 +185,7 @@ describe("annulation", () => {
       void init;
       return input === "/api/transcribe"
         ? new Response("{}", { status: 200 })
-        : vercelProbeResponse();
+        : vercelConfigResponse();
     });
     vi.stubGlobal("fetch", fetchMock);
 

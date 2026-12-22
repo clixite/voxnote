@@ -9,7 +9,7 @@ import { createMemoryNoteStore } from "@/lib/store/memory";
 import { MAX_SEGMENT_BYTES, type ApiErrorBody } from "@/types/api";
 
 import { ABANDONED_ATTEMPTS, UploadQueue } from "./queue";
-import { forgetAudioStorageMode, STORAGE_PROBE_URL, type AudioStorageMode } from "./storageMode";
+import { forgetAudioStorageMode, CONFIG_URL, type AudioStorageMode } from "./storageMode";
 import { uploadSegmentBlob } from "./transport";
 
 const uploadMock = vi.fn();
@@ -25,13 +25,14 @@ function apiError(status: number, error: ApiErrorBody["error"], retryable: boole
   return json({ error, message: `message ${error}`, retryable }, status);
 }
 
-/** Serveur simulé : la sonde répond selon le mode, comme la vraie route. */
-let probeResponse: () => Response;
+/** Serveur simulé : `/api/config` et la route d'envoi local. */
+let configResponse: () => Response;
 let localPut: (url: string, init: RequestInit) => Response;
 const fetchMock = vi.fn(async (url: string, init: RequestInit) =>
-  url === STORAGE_PROBE_URL ? probeResponse() : localPut(url, init),
+  url === CONFIG_URL ? configResponse() : localPut(url, init),
 );
-const localPuts = () => fetchMock.mock.calls.filter(([url]) => url !== STORAGE_PROBE_URL);
+const configOf = (audioStorage: AudioStorageMode) => () => json({ audioStorage });
+const localPuts = () => fetchMock.mock.calls.filter(([url]) => url !== CONFIG_URL);
 const sentCount = () => localPuts().length + uploadMock.mock.calls.length;
 
 beforeEach(() => {
@@ -71,13 +72,13 @@ async function queueWithOneSegment(blob = new Blob(["audio"])) {
 
 const PATHS: {
   mode: AudioStorageMode;
-  probe: () => Response;
+  config: () => Response;
   accept: (noteId: string) => void;
   expectedUrl: (noteId: string) => string;
 }[] = [
   {
     mode: "local",
-    probe: () => apiError(400, "BAD_REQUEST", false),
+    config: configOf("local"),
     accept: (noteId) => {
       localPut = () => json({ blobUrl: `local:audio/${noteId}/0` });
     },
@@ -85,7 +86,7 @@ const PATHS: {
   },
   {
     mode: "vercel",
-    probe: () => apiError(404, "BAD_REQUEST", false),
+    config: configOf("vercel"),
     accept: () => uploadMock.mockResolvedValue({ url: "https://blob.example/x" }),
     expectedUrl: () => "https://blob.example/x",
   },
@@ -93,7 +94,7 @@ const PATHS: {
 
 describe.each(PATHS)("envoi en mode $mode", (path) => {
   beforeEach(() => {
-    probeResponse = path.probe;
+    configResponse = path.config;
   });
 
   it("envoie le segment et retient la référence renvoyée", async () => {
@@ -107,11 +108,12 @@ describe.each(PATHS)("envoi en mode $mode", (path) => {
   });
 
   it.each([
+    ["session expirée", () => apiError(401, "UNAUTHENTICATED", false)],
     ["AUDIO_STORAGE invalide", () => apiError(500, "SERVER_MISCONFIGURED", false)],
     ["limite atteinte, non réessayable", () => apiError(429, "RATE_LIMITED", false)],
   ])("%s : échec visible, abandonné, rien n'est envoyé", async (_label, response) => {
     vi.useFakeTimers();
-    probeResponse = response;
+    configResponse = response;
     const { queue, segment } = await queueWithOneSegment();
     await queue.start();
     await vi.advanceTimersByTimeAsync(60_000);
@@ -127,8 +129,10 @@ describe.each(PATHS)("envoi en mode $mode", (path) => {
   it.each([
     ["page HTML en 404", () => new Response("<html>", { status: 404 })],
     ["200 inattendu", () => json({})],
+    ["mode non reconnu", () => json({ audioStorage: "s3" })],
+    ["500 portant un mode", () => json({ audioStorage: "local" }, 500)],
   ])("réponse inconnue (%s) : aucun mode par défaut", async (_label, response) => {
-    probeResponse = response;
+    configResponse = response;
     const { queue, segment } = await queueWithOneSegment();
     await queue.start();
 
@@ -138,13 +142,13 @@ describe.each(PATHS)("envoi en mode $mode", (path) => {
     queue.stop();
   });
 
-  it("redemande le mode après un échec de la sonde", async () => {
+  it("redemande le mode après un échec de la question", async () => {
     vi.useFakeTimers();
-    probeResponse = () => apiError(429, "RATE_LIMITED", true);
+    configResponse = () => apiError(429, "RATE_LIMITED", true);
     const { queue, noteId, segment } = await queueWithOneSegment();
     path.accept(noteId);
     await queue.start();
-    probeResponse = path.probe;
+    configResponse = path.config;
     await vi.advanceTimersByTimeAsync(60_000);
 
     expect((await segment()).status).toBe("done");
@@ -172,10 +176,10 @@ describe.each(PATHS)("envoi en mode $mode", (path) => {
     const done = queue.start();
     await vi.waitFor(() => expect(answer).toBeDefined());
 
-    // La suppression n'attend pas la réponse à la sonde.
+    // La suppression n'attend pas la réponse de la configuration.
     await queue.cancelNote(noteId);
     await done;
-    answer(path.probe());
+    answer(path.config());
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(sentCount()).toBe(0);
@@ -186,7 +190,7 @@ describe.each(PATHS)("envoi en mode $mode", (path) => {
 
 describe("requête d'envoi local", () => {
   beforeEach(() => {
-    probeResponse = () => apiError(400, "BAD_REQUEST", false);
+    configResponse = configOf("local");
   });
 
   const input = {
@@ -229,7 +233,7 @@ describe("requête d'envoi local", () => {
   it("redemande le mode après un 404 de la route (serveur reconfiguré)", async () => {
     localPut = () => apiError(404, "BAD_REQUEST", false);
     await expect(uploadSegmentBlob(input)).rejects.toMatchObject({ retryable: false });
-    probeResponse = () => apiError(404, "BAD_REQUEST", false);
+    configResponse = configOf("vercel");
     uploadMock.mockResolvedValue({ url: "https://blob.example/x" });
     await expect(uploadSegmentBlob(input)).resolves.toBe("https://blob.example/x");
   });
@@ -239,7 +243,7 @@ describe("requête d'envoi local", () => {
     await Promise.all([uploadSegmentBlob(input), uploadSegmentBlob(input)]);
     await uploadSegmentBlob(input);
 
-    expect(fetchMock.mock.calls.filter(([url]) => url === STORAGE_PROBE_URL)).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([url]) => url === CONFIG_URL)).toHaveLength(1);
   });
 });
 

@@ -47,6 +47,7 @@ describe("middleware (protection des routes)", () => {
     expect(json).toEqual({
       error: "UNAUTHENTICATED",
       message: "Session expirée. Reconnecte-toi.",
+      retryable: false,
     });
   });
 
@@ -121,7 +122,7 @@ describe("middleware (protection des routes)", () => {
     const response = await middleware(requestTo("/api/notes"));
     expect(response.status).toBe(500);
     const json = await response.json();
-    expect(json.error).toBe("SERVER_MISCONFIGURED");
+    expect(json).toMatchObject({ error: "SERVER_MISCONFIGURED", retryable: false });
   });
 });
 
@@ -156,6 +157,7 @@ describe("middleware — matcher (exclusion des routes publiques)", () => {
     "/",
     "/notes/42",
     "/api/notes",
+    "/api/config",
     "/api/blob/upload-token",
     "/loginfoo",
     "/confidentialite-fake",

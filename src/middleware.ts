@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { AuthConfigError } from "@/lib/auth/env";
 import { sanitizeRedirectPath } from "@/lib/auth/redirect";
 import { COOKIE_NAME, verifySessionToken } from "@/lib/auth/session";
+import type { ApiErrorBody } from "@/types/api";
 
 // Fichier nommé `middleware.ts` (et non `proxy.ts`) délibérément : depuis
 // Next.js 16, `proxy.ts` tourne uniquement en runtime Node, alors que
@@ -18,7 +19,11 @@ const SERVER_ERROR_MESSAGE =
 function serverErrorResponse(isApiRoute: boolean): NextResponse {
   if (isApiRoute) {
     return NextResponse.json(
-      { error: "SERVER_MISCONFIGURED", message: SERVER_ERROR_MESSAGE },
+      {
+        error: "SERVER_MISCONFIGURED",
+        message: SERVER_ERROR_MESSAGE,
+        retryable: false,
+      } satisfies ApiErrorBody,
       { status: 500 },
     );
   }
@@ -52,7 +57,9 @@ export async function middleware(request: NextRequest) {
       {
         error: "UNAUTHENTICATED",
         message: "Session expirée. Reconnecte-toi.",
-      },
+        // Rejouer sans se reconnecter ne changera rien.
+        retryable: false,
+      } satisfies ApiErrorBody,
       { status: 401 },
     );
   }
