@@ -22,8 +22,8 @@ export default function ConfidentialitePage() {
           Confidentialité
         </h1>
         <p className="mt-2 text-sm text-slate-400">
-          Cette page décrit le fonctionnement prévu de VoxNote. Elle est
-          provisoire et sera complétée avant l&apos;ouverture de l&apos;accès.
+          Cette page décrit où vont tes données quand tu utilises VoxNote, et
+          comment les supprimer.
         </p>
       </header>
 
@@ -70,13 +70,28 @@ export default function ConfidentialitePage() {
           Ce qui est enregistré
         </h2>
         <ul className="list-disc space-y-1 pl-5 text-sm text-slate-300">
-          <li>L&apos;audio de tes mémos vocaux, le temps de la transcription.</li>
           <li>
-            Le texte transcrit, qui reste stocké dans le navigateur de
-            l&apos;appareil utilisé pour l&apos;enregistrement (aucune
-            synchronisation entre appareils).
+            L&apos;audio de tes mémos vocaux, dans le navigateur de
+            l&apos;appareil utilisé et, le temps de la conservation décrite plus
+            bas, sur le serveur.
+          </li>
+          <li>
+            Le texte transcrit, avec tes corrections, qui reste stocké dans le
+            navigateur de ce même appareil (aucune synchronisation entre
+            appareils).
           </li>
         </ul>
+        <p className="text-sm text-slate-300">
+          Quand tu corriges un texte, une copie de secours de la saisie en cours
+          est aussi placée dans un second espace du navigateur (le stockage
+          local). Elle contient le texte de la note et sert à ne pas perdre tes
+          dernières frappes si la page se ferme ou se recharge avant la fin de
+          l&apos;enregistrement. Elle est retirée dès que le texte est bien
+          enregistré, en général en moins d&apos;une seconde. Si
+          l&apos;enregistrement n&apos;aboutit pas, elle reste jusqu&apos;à la
+          prochaine réouverture de la note, où elle est reprise. Supprimer la
+          note l&apos;efface aussi.
+        </p>
       </section>
 
       <section aria-labelledby="destination" className="flex flex-col gap-2">
@@ -103,11 +118,11 @@ export default function ConfidentialitePage() {
           Durée de conservation
         </h2>
         <p className="text-sm text-slate-300">
-          L&apos;audio stocké côté serveur est supprimé automatiquement au
-          bout de <strong className="font-medium text-slate-100">7 jours</strong>,
-          par une purge quotidienne. Le texte transcrit n&apos;a pas de durée
-          de conservation imposée : il reste sur l&apos;appareil tant que
-          tu ne le supprimes pas toi-même.
+          L&apos;audio stocké côté serveur est supprimé automatiquement après{" "}
+          <strong className="font-medium text-slate-100">7 jours</strong>, au
+          passage suivant d&apos;une purge quotidienne. Sur ton appareil,
+          l&apos;audio et le texte n&apos;ont pas de durée de conservation
+          imposée : ils restent tant que tu ne supprimes pas la note.
         </p>
       </section>
 
@@ -116,17 +131,24 @@ export default function ConfidentialitePage() {
           Supprimer une note
         </h2>
         <p className="text-sm text-slate-300">
-          Supprimer une note efface à la fois l&apos;audio (côté serveur) et
-          le texte (dans le navigateur). Les deux suppressions sont liées :
+          Supprimer une note efface l&apos;audio (côté serveur et dans le
+          navigateur) et le texte, copie de secours comprise. Les deux côtés
+          sont liés :
           si l&apos;effacement du serveur échoue, la note n&apos;est pas
           retirée de ton appareil et reste affichée en erreur, pour que tu
           puisses réessayer plutôt que de la croire supprimée à tort.
         </p>
         <p className="text-sm text-slate-300">
-          Aujourd&apos;hui, l&apos;action « Supprimer cette note » se trouve
-          directement sur l&apos;écran d&apos;enregistrement, pour la note qui
-          y est affichée. Une liste de toutes tes notes, avec cette même
-          action pour chacune, arrivera dans une prochaine version.
+          L&apos;action « Supprimer cette note » se trouve sous chaque note, dans
+          « Mes notes ». Si un envoi audio est en cours, VoxNote l&apos;arrête
+          avant de supprimer, ce qui peut prendre quelques secondes. Cet arrêt
+          ne concerne que l&apos;onglet où tu supprimes : un envoi parti d&apos;un
+          autre onglet peut encore aboutir, et ce fichier est alors effacé par
+          la purge automatique.
+        </p>
+        <p className="text-sm text-slate-300">
+          Ce que tu as copié, partagé, envoyé par e-mail ou exporté sort de
+          VoxNote : la suppression d&apos;une note ne l&apos;efface pas.
         </p>
         <p className="text-sm text-slate-300">
           Vider les données de site du navigateur supprime également toutes
@@ -142,13 +164,16 @@ export default function ConfidentialitePage() {
         </h2>
         <p className="text-sm text-slate-300">
           VoxNote n&apos;utilise aucun autre cookie et aucun outil de mesure
-          d&apos;audience ou de suivi.
+          d&apos;audience ou de suivi. Le navigateur garde aussi de petits
+          repères techniques (la note en cours d&apos;enregistrement, un
+          identifiant d&apos;onglet) qui restent sur ton appareil et ne
+          servent qu&apos;à reprendre un enregistrement interrompu et à éviter
+          les conflits entre onglets.
         </p>
       </section>
 
-      <footer className="pt-4 text-xs text-slate-500">
-        Cette page évoluera à mesure que les fonctionnalités décrites
-        seront mises en place.
+      <footer className="pt-4 text-xs text-slate-400">
+        Cette page évolue avec l&apos;application.
       </footer>
     </div>
   );
