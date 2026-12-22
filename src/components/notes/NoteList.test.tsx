@@ -118,7 +118,7 @@ describe("NoteList", () => {
     const note = await addNote(store, day(1), { text: "à garder" });
     const { deleteNote } = deleteWith(
       store,
-      new Response(JSON.stringify({ message: "Refus du serveur." }), { status: 500 }),
+      new Response(JSON.stringify({ error: "PROVIDER_UNAVAILABLE", message: "Refus du serveur.", retryable: true }), { status: 500 }),
     );
     render(<NoteList store={store} deleteNote={deleteNote} />);
 

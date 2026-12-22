@@ -14,10 +14,11 @@
  * encore en vol pendant le `DELETE` déposerait ensuite un blob que le serveur
  * n'a pas listé, donc de l'audio orphelin.
  *
- * Les envois ne sont relancés que si le serveur a RÉPONDU par une erreur : il
- * n'a alors rien supprimé. Sans réponse (coupure, abandon, délai dépassé),
- * l'issue est inconnue et rien n'est renvoyé. Après un succès, la suppression
- * est acquise et un nouvel essai ne fait que le nettoyage local.
+ * Les envois ne sont relancés que si l'on sait que rien n'a été supprimé :
+ * navigateur hors ligne avant l'envoi, ou refus portant le corps d'erreur JSON
+ * de l'application. Tout le reste (502/504 d'un proxy, coupure pendant la
+ * requête, délai dépassé) laisse l'issue inconnue et rien n'est renvoyé. Après
+ * un succès, un nouvel essai ne fait que le nettoyage local.
  */
 import {
   forgetPendingDeletion,
@@ -26,15 +27,15 @@ import {
 } from "@/components/pendingCleanup";
 import { clearDraft } from "@/components/transcript/draftJournal";
 import { cancelNoteUploads, restoreNoteUploads } from "@/hooks/useUploadQueue";
-import type { ApiErrorBody } from "@/types/api";
+import type { ApiErrorBody, ApiErrorCode } from "@/types/api";
 import type { NoteStore } from "@/types/notes";
 
 export type DeleteNoteFn = (noteId: string) => Promise<void>;
 
 const UNCONFIRMED_MESSAGE =
   "La suppression n'a pas pu être confirmée : l'audio est peut-être déjà supprimé du serveur, il ne sera pas renvoyé. Vérifie ta connexion, puis réessaie.";
-const GENERIC_ERROR_MESSAGE =
-  "Impossible de supprimer cette note pour le moment. Réessaie dans un instant.";
+const OFFLINE_MESSAGE =
+  "Pas de connexion : la demande de suppression n'est pas partie et la note est intacte. Réessaie une fois en ligne.";
 const UPLOAD_STUCK_MESSAGE =
   "Un envoi audio de cette note ne se termine pas, le réseau est sans doute trop lent. Réessaie quand la connexion sera meilleure.";
 const LOCAL_CLEANUP_MESSAGE =
@@ -59,6 +60,35 @@ export class LocalCleanupError extends Error {
     super(LOCAL_CLEANUP_MESSAGE);
     this.name = "LocalCleanupError";
   }
+}
+
+// Exhaustif par le type : un code ajouté au contrat doit l'être ici.
+const APP_ERROR_CODES: Record<ApiErrorCode, true> = {
+  UNAUTHENTICATED: true,
+  BAD_REQUEST: true,
+  PAYLOAD_TOO_LARGE: true,
+  RATE_LIMITED: true,
+  AUDIO_UNREADABLE: true,
+  PROVIDER_QUOTA: true,
+  PROVIDER_UNAVAILABLE: true,
+  SERVER_MISCONFIGURED: true,
+};
+
+/**
+ * Le message du refus si c'est NOTRE application qui a répondu, sinon
+ * `undefined` (proxy, portail captif...). `retryable` n'est pas exigé : le 401
+ * du middleware ne le porte pas.
+ */
+async function readAppRefusal(response: Response): Promise<string | undefined> {
+  try {
+    const body = (await response.json()) as Partial<ApiErrorBody> | null;
+    if (body?.error && Object.hasOwn(APP_ERROR_CODES, body.error) && body.message) {
+      return body.message;
+    }
+  } catch {
+    // Pas du JSON.
+  }
+  return undefined;
 }
 
 async function cancelUploadsWithin(noteId: string, timeoutMs: number): Promise<void> {
@@ -95,13 +125,9 @@ export function createDeleteNote(store: NoteStore, fetchImpl: typeof fetch = fet
       }
       if (response.ok) return undefined;
 
-      try {
-        const body = (await response.json()) as Partial<ApiErrorBody>;
-        if (typeof body.message === "string" && body.message) return body.message;
-      } catch {
-        // Réponse sans corps JSON exploitable : message générique.
-      }
-      return GENERIC_ERROR_MESSAGE;
+      const refusal = await readAppRefusal(response);
+      if (refusal === undefined) throw new UnconfirmedDeletionError();
+      return refusal;
     } finally {
       clearTimeout(timer);
     }
@@ -119,6 +145,14 @@ export function createDeleteNote(store: NoteStore, fetchImpl: typeof fetch = fet
       // Sans ça, la note resterait bloquée hors de la file jusqu'au rechargement.
       restoreNoteUploads(noteId);
       throw error;
+    }
+
+    // Hors ligne avant le départ : la requête n'atteindra personne. C'est la seule
+    // coupure sûre, une connexion perdue en cours de route reste une inconnue.
+    if (!navigator.onLine) {
+      if (wasUnknown) throw new UnconfirmedDeletionError();
+      restoreNoteUploads(noteId);
+      throw new Error(OFFLINE_MESSAGE);
     }
 
     // Écrit AVANT le départ : un rechargement pendant la requête laisse aussi l'issue inconnue.

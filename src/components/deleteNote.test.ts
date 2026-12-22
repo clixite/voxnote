@@ -51,15 +51,51 @@ describe("createDeleteNote", () => {
     expect(uploads.restoreNoteUploads).not.toHaveBeenCalled();
   });
 
-  it.each([401, 502])("réponse d'erreur %i : relance les envois", async (status) => {
+  it.each([
+    [401, { error: "UNAUTHENTICATED", message: "Session expirée. Reconnecte-toi." }],
+    [502, { error: "PROVIDER_UNAVAILABLE", message: "Réessaie dans un instant.", retryable: true }],
+  ])("refus %i avec le corps d'erreur de l'application : relance les envois", async (status, body) => {
     const store = createFakeNoteStore();
     const note = await store.createNote({ lang: "fr" });
-    const fetchImpl = vi.fn(async () => jsonResponse(status, {}));
+    const fetchImpl = vi.fn(async () => jsonResponse(status, body));
 
-    await expect(createDeleteNote(store, fetchImpl)(note.id)).rejects.toThrow(/réessaie/i);
+    await expect(createDeleteNote(store, fetchImpl)(note.id)).rejects.toThrow(body.message);
 
     expect(uploads.restoreNoteUploads).toHaveBeenCalledWith(note.id);
     expect(getPendingDeletion(note.id)).toBeUndefined();
+  });
+
+  it.each([
+    ["502 sans corps JSON", 502, undefined],
+    ["504 sans corps JSON", 504, undefined],
+    ["JSON d'un intermédiaire", 502, { error: "Bad Gateway", message: "upstream timeout" }],
+  ])("%s : issue inconnue, aucun envoi relancé", async (_, status, body) => {
+    const store = createFakeNoteStore();
+    const note = await store.createNote({ lang: "fr" });
+    const response = jsonResponse(status, body);
+    if (body === undefined) response.json = () => Promise.reject(new SyntaxError("<html>"));
+
+    await expect(createDeleteNote(store, vi.fn(async () => response))(note.id)).rejects.toThrow(
+      UnconfirmedDeletionError,
+    );
+
+    expect(uploads.restoreNoteUploads).not.toHaveBeenCalled();
+    expect(getPendingDeletion(note.id)).toBe("unconfirmed");
+  });
+
+  it("hors ligne avant l'envoi : aucune requête, envois relancés, note intacte", async () => {
+    const store = createFakeNoteStore();
+    const note = await store.createNote({ lang: "fr" });
+    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const fetchImpl = vi.fn<typeof fetch>();
+
+    await expect(createDeleteNote(store, fetchImpl)(note.id)).rejects.toThrow(/pas de connexion/i);
+    onLine.mockRestore();
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(uploads.restoreNoteUploads).toHaveBeenCalledWith(note.id);
+    expect(getPendingDeletion(note.id)).toBeUndefined();
+    expect(await store.getNote(note.id)).toBeDefined();
   });
 
   it("aucune réponse : ne relance rien, et une erreur au nouvel essai non plus", async () => {
@@ -150,21 +186,6 @@ describe("createDeleteNote", () => {
     });
 
     await expect(createDeleteNote(store, fetchImpl as unknown as typeof fetch)(note.id)).rejects.toThrow();
-    expect(await store.getNote(note.id)).toBeDefined();
-  });
-
-  it("retombe sur un message générique si la réponse d'erreur n'a pas de corps JSON exploitable", async () => {
-    const store = createFakeNoteStore();
-    const note = await store.createNote({ lang: "fr" });
-    const fetchImpl = vi.fn(async () => ({
-      ok: false,
-      status: 500,
-      json: async () => {
-        throw new Error("pas de corps");
-      },
-    })) as unknown as typeof fetch;
-
-    await expect(createDeleteNote(store, fetchImpl)(note.id)).rejects.toThrow(/réessaie/i);
     expect(await store.getNote(note.id)).toBeDefined();
   });
 
