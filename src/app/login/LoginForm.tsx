@@ -60,12 +60,9 @@ export default function LoginForm() {
   }
 
   return (
-    <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-5">
+    <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
       <div className="flex flex-col gap-2">
-        <label
-          htmlFor="password"
-          className="text-sm font-medium text-slate-200"
-        >
+        <label htmlFor="password" className="text-meta font-semibold">
           Mot de passe
         </label>
         <input
@@ -79,21 +76,17 @@ export default function LoginForm() {
           aria-invalid={error ? "true" : "false"}
           aria-describedby={error ? "password-erreur" : undefined}
           disabled={isSubmitting}
-          className="rounded-lg border border-slate-700 bg-slate-900 px-4 py-3 text-base text-slate-50 shadow-sm focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-400 disabled:opacity-60"
+          className="field min-h-tap-lg aria-[invalid=true]:border-danger"
         />
       </div>
 
       {error && (
-        <p id="password-erreur" role="alert" className="text-sm text-red-400">
+        <p id="password-erreur" role="alert" className="notice tone-danger">
           {error}
         </p>
       )}
 
-      <button
-        type="submit"
-        disabled={isSubmitting}
-        className="flex h-14 w-full items-center justify-center rounded-full bg-slate-50 text-base font-medium text-slate-950 shadow transition disabled:cursor-not-allowed disabled:bg-slate-600 disabled:text-slate-300"
-      >
+      <button type="submit" disabled={isSubmitting} className="btn btn-primary w-full">
         {isSubmitting ? "Connexion…" : "Se connecter"}
       </button>
     </form>
