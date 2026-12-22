@@ -6,7 +6,7 @@
  * l'abstraction `NoteStore`.
  */
 import { openDB } from "idb";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createIndexedDbNoteStore, NOTES_DB_VERSION } from "./indexeddb";
 import { DuplicateSegmentSeqError } from "./errors";
@@ -263,6 +263,42 @@ describe("createIndexedDbNoteStore", () => {
       }),
     ).rejects.toBeInstanceOf(DuplicateSegmentSeqError);
 
+    await store.close();
+  });
+
+  it("countSegments ne lit aucun enregistrement, donc aucun blob audio", async () => {
+    const dbName = freshDbName();
+    openStores.push(dbName);
+    const store = createIndexedDbNoteStore({ dbName });
+    const note = await store.createNote({ lang: "fr" });
+    await store.appendSegment({
+      noteId: note.id,
+      seq: 0,
+      blob: new Blob([new Uint8Array(5 * 1024 * 1024)]),
+      mimeType: "audio/webm",
+      durationMs: 1000,
+    });
+
+    // En IndexedDB, une valeur (et son blob) ne peut sortir de la base que par
+    // l'une de ces méthodes, sur un object store ou sur un index.
+    const valueReads = [IDBObjectStore, IDBIndex].flatMap((type) =>
+      (["get", "getAll", "openCursor"] as const).map((method) =>
+        vi.spyOn(type.prototype, method),
+      ),
+    );
+    const countReads = () =>
+      valueReads.reduce((total, spy) => total + spy.mock.calls.length, 0);
+
+    try {
+      await expect(store.countSegments(note.id)).resolves.toBe(1);
+      expect(countReads()).toBe(0);
+
+      // Témoin : sans lui, des espions mal branchés feraient passer le test.
+      await store.listSegments(note.id);
+      expect(countReads()).toBeGreaterThan(0);
+    } finally {
+      vi.restoreAllMocks();
+    }
     await store.close();
   });
 });

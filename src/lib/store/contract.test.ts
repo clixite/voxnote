@@ -205,6 +205,40 @@ describe.each(implementations)("NoteStore — %s", (_name, createStore) => {
     await expect(store.listSegments("absente")).resolves.toEqual([]);
   });
 
+  it("countSegments : 0 sans segment, 3 avec trois segments, sans compter les autres notes", async () => {
+    const store = createStore();
+    const note = await store.createNote({ lang: "fr" });
+    const other = await store.createNote({ lang: "fr" });
+
+    await expect(store.countSegments(note.id)).resolves.toBe(0);
+
+    for (const [noteId, seq] of [
+      [note.id, 0],
+      [note.id, 1],
+      [note.id, 2],
+      [other.id, 0],
+    ] as const) {
+      await store.appendSegment({
+        noteId,
+        seq,
+        blob: new Blob(["x"]),
+        mimeType: "audio/webm",
+        durationMs: 1000,
+      });
+    }
+
+    await expect(store.countSegments(note.id)).resolves.toBe(3);
+    await expect(store.countSegments(other.id)).resolves.toBe(1);
+
+    await store.deleteNote(note.id);
+    await expect(store.countSegments(note.id)).resolves.toBe(0);
+  });
+
+  it("countSegments d'une note inexistante renvoie 0 sans lever", async () => {
+    const store = createStore();
+    await expect(store.countSegments("note-inconnue")).resolves.toBe(0);
+  });
+
   it("cycle complet : note + 3 segments relus dans l'ordre", async () => {
     const store = createStore();
     const note = await store.createNote({ lang: "fr" });

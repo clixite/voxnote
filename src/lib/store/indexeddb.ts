@@ -259,6 +259,13 @@ export function createIndexedDbNoteStore(
       return stored.sort((a, b) => a.seq - b.seq).map(toPublicSegment);
     },
 
+    async countSegments(noteId: string): Promise<number> {
+      const db = await getDb();
+      // `count` sur l'index ne matérialise aucun enregistrement : les blobs
+      // audio ne sont pas lus, contrairement à `listSegments`.
+      return db.countFromIndex("segments", "by-noteId", IDBKeyRange.only(noteId));
+    },
+
     async updateSegment(
       id: string,
       patch: Partial<Omit<Segment, "id" | "noteId" | "seq">>,

@@ -183,6 +183,14 @@ export function createMemoryNoteStore(
         .map(toPublicSegment);
     },
 
+    async countSegments(noteId: string): Promise<number> {
+      let count = 0;
+      for (const segment of segments.values()) {
+        if (segment.noteId === noteId) count += 1;
+      }
+      return count;
+    },
+
     async updateSegment(
       id: string,
       patch: Partial<Omit<Segment, "id" | "noteId" | "seq">>,
