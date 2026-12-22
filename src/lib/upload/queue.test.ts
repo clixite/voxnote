@@ -989,3 +989,118 @@ describe("isSegmentClaimAvailable", () => {
     ).toBe(true);
   });
 });
+
+describe("pause / reprise", () => {
+  async function noteWithSegments(store: NoteStore, count: number) {
+    const note = await makeProcessingNote(store);
+    for (let seq = 0; seq < count; seq += 1) {
+      await store.appendSegment({
+        noteId: note.id,
+        seq,
+        blob: new Blob([`audio ${seq}`]),
+        mimeType: "audio/webm",
+        durationMs: 1000,
+      });
+    }
+    return note;
+  }
+
+  /** Transcription bloquée tant que `release()` n'est pas appelé. */
+  function gatedTranscribe() {
+    const resolvers: Array<() => void> = [];
+    const transcribe = vi.fn<TranscribeSegmentFn>(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(() => resolve({ text: "texte", provider: "groq" }));
+        }),
+    );
+    return { transcribe, release: () => resolvers.splice(0).forEach((r) => r()) };
+  }
+
+  it("les segments en vol vont au bout, aucun nouveau n'est pris, la reprise ne retraite rien", async () => {
+    const store = createMemoryNoteStore();
+    const note = await noteWithSegments(store, 3);
+    const { transcribe, release } = gatedTranscribe();
+    const queue = new UploadQueue({
+      store,
+      uploadSegment: immediateUpload(),
+      transcribeSegment: transcribe,
+      concurrency: 1,
+      isOnline: () => true,
+    });
+    const done = queue.start();
+    await vi.waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1));
+
+    queue.pause();
+    // Reprise et pause répétées pendant le vol : jamais de second traitement.
+    void queue.resume();
+    queue.pause();
+    void queue.wake();
+    release();
+    await done;
+
+    let segments = await store.listSegments(note.id);
+    expect(segments.map((s) => s.status)).toEqual(["done", "local", "local"]);
+    expect(segments.slice(1).map((s) => s.claimedBy)).toEqual([undefined, undefined]);
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(queue.getSnapshot().pendingCount).toBe(2);
+
+    const resumed = queue.resume();
+    for (let call = 2; call <= 3; call += 1) {
+      await vi.waitFor(() => expect(transcribe).toHaveBeenCalledTimes(call));
+      release();
+    }
+    await resumed;
+
+    segments = await store.listSegments(note.id);
+    expect(segments.map((s) => s.status)).toEqual(["done", "done", "done"]);
+    expect(transcribe).toHaveBeenCalledTimes(3);
+    queue.stop();
+  });
+
+  it("démarrée en pause : rien n'est réservé ni envoyé, même sur wake() ou Réessayer", async () => {
+    const store = createMemoryNoteStore();
+    const note = await noteWithSegments(store, 1);
+    const claim = vi.spyOn(store, "claimSegment");
+    const upload = immediateUpload();
+    const queue = new UploadQueue({
+      store,
+      uploadSegment: upload,
+      transcribeSegment: immediateTranscribe(),
+      isOnline: () => true,
+    });
+    queue.pause();
+    await queue.start();
+    await queue.wake();
+    await queue.retrySegment((await firstSegment(store, note.id)).id);
+
+    expect(claim).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+    expect(queue.getSnapshot().pendingCount).toBe(1);
+
+    await queue.resume();
+    expect((await firstSegment(store, note.id)).status).toBe("done");
+    queue.stop();
+  });
+
+  it("pause pendant une réservation : les segments suivants ne sont pas réservés", async () => {
+    const store = createMemoryNoteStore();
+    await noteWithSegments(store, 3);
+    const claim = store.claimSegment.bind(store);
+    const queue = new UploadQueue({
+      store,
+      uploadSegment: immediateUpload(),
+      transcribeSegment: immediateTranscribe(),
+      isOnline: () => true,
+    });
+    const claimSpy = vi.spyOn(store, "claimSegment").mockImplementation(async (...args) => {
+      queue.pause();
+      return claim(...args);
+    });
+    await queue.start();
+
+    expect(claimSpy).toHaveBeenCalledTimes(1);
+    expect(queue.getSnapshot().pendingCount).toBe(2);
+    queue.stop();
+  });
+});

@@ -52,6 +52,12 @@ export interface UseUploadQueueOptions {
   uploadSegment?: UploadSegmentFn;
   transcribeSegment?: TranscribeSegmentFn;
   concurrency?: number;
+  /**
+   * Suspend la file (voir `UploadQueue.pause`) sans la démonter : aucun nouveau
+   * segment n'est pris, ceux en vol vont au bout. Peut valoir `true` dès le
+   * montage. Défaut : `false`.
+   */
+  paused?: boolean;
   /** Injectable pour les tests. Défaut : `window`. */
   windowRef?: WindowOnlineLike;
   /** Injectable pour les tests. Défaut : `() => navigator.onLine`. */
@@ -101,6 +107,14 @@ export function useUploadQueue(options: UseUploadQueueOptions = {}): UseUploadQu
   // note (voir la lecture ci-dessous, gardée par `noteId` au moment du
   // retour plutôt que par un setState synchrone dans l'effet).
   const [rawNoteProgress, setRawNoteProgress] = useState<NoteProgress | undefined>(undefined);
+
+  // Déclaré AVANT l'effet de démarrage : une file montée en pause ne doit pas
+  // avoir le temps de prendre un segment.
+  const paused = options.paused ?? false;
+  useEffect(() => {
+    if (paused) queue.pause();
+    else void queue.resume();
+  }, [queue, paused]);
 
   useEffect(() => {
     const unsubscribe = queue.subscribe(setSnapshot);

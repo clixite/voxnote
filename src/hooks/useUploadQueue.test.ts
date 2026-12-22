@@ -157,3 +157,42 @@ describe("useUploadQueue", () => {
     expect(uploadSegment).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("useUploadQueue : option paused", () => {
+  it("montée en pause elle ne prend rien, puis la même file traite à la reprise", async () => {
+    const store = createMemoryNoteStore();
+    const note = await makeProcessingNote(store);
+    await store.appendSegment({
+      noteId: note.id,
+      seq: 0,
+      blob: new Blob(["audio"]),
+      mimeType: "audio/webm",
+      durationMs: 1000,
+    });
+    const claim = vi.spyOn(store, "claimSegment");
+    const uploadSegment = vi.fn(async () => "https://blob.example/0");
+    const transcribeSegment = vi.fn(async () => ({ text: "bonjour", provider: "groq" }));
+    const windowRef = createFakeWindow();
+
+    const { result, rerender } = renderHook(
+      ({ paused }) =>
+        useUploadQueue({
+          store,
+          paused,
+          uploadSegment,
+          transcribeSegment,
+          isOnline: () => true,
+          windowRef,
+        }),
+      { initialProps: { paused: true } },
+    );
+
+    await waitFor(() => expect(result.current.pendingCount).toBe(1));
+    expect(claim).not.toHaveBeenCalled();
+
+    rerender({ paused: false });
+
+    await waitFor(() => expect(result.current.pendingCount).toBe(0));
+    expect(transcribeSegment).toHaveBeenCalledTimes(1);
+  });
+});

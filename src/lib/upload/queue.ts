@@ -290,6 +290,7 @@ export class UploadQueue {
   private tickPromise: Promise<void> | null = null;
   private rerunRequested = false;
   private running = false;
+  private paused = false;
   private revision = 0;
   private pendingCountCache = 0;
   private stuckCountCache = 0;
@@ -347,6 +348,30 @@ export class UploadQueue {
       clearTimeout(this.wakeTimer);
       this.wakeTimer = undefined;
     }
+  }
+
+  /**
+   * Suspend la prise de nouveaux segments, sans rien abandonner : ceux déjà en
+   * vol vont au bout (upload, transcription, heartbeat de réservation). La file
+   * reste la même instance, donc `inFlight` et `retryState` sont conservés —
+   * contrairement à un démontage suivi d'un remontage, qui retraiterait un
+   * segment encore en vol (même `tabId`, même réservation) et le facturerait
+   * deux fois. Utilisable avant `start()` : la file démarre alors suspendue.
+   * En pause, les comptes affichés restent relus, rien n'est réservé.
+   */
+  pause(): void {
+    this.paused = true;
+    if (this.wakeTimer !== undefined) {
+      clearTimeout(this.wakeTimer);
+      this.wakeTimer = undefined;
+    }
+  }
+
+  /** Lève la pause et relit tout de suite le store. Sans effet si la file n'est pas suspendue. */
+  resume(): Promise<void> {
+    if (!this.paused) return Promise.resolve();
+    this.paused = false;
+    return this.running ? this.tick() : Promise.resolve();
   }
 
   /** Un nouveau segment vient d'être persisté, ou le réseau vient de revenir : relit tout de suite. */
@@ -497,6 +522,12 @@ export class UploadQueue {
         if (!liveIds.has(id)) this.forcedNow.delete(id);
       }
 
+      // Suspendue : compter, mais ne rien prendre. `resume()` relancera.
+      if (this.paused) {
+        this.emit();
+        return;
+      }
+
       if (!this.isOnline()) {
         // Rien à programmer hors-ligne : l'écouteur 'online' du hook appelle
         // wake() dès le retour du réseau. Ne rien tenter maintenant, ce
@@ -561,7 +592,8 @@ export class UploadQueue {
       const claimed: QueueSegmentContext[] = [];
       const staleBefore = now - STALE_THRESHOLD_MS;
       for (const item of ready) {
-        if (claimed.length >= this.concurrency) break;
+        // La pause peut arriver entre deux réservations.
+        if (this.paused || claimed.length >= this.concurrency) break;
         let ok: boolean;
         try {
           ok = await this.store.claimSegment(item.segmentId, this.tabId, staleBefore);
@@ -571,6 +603,11 @@ export class UploadQueue {
           continue;
         }
         if (ok) claimed.push(item);
+      }
+
+      if (claimed.length === 0 && this.paused) {
+        this.emit();
+        return;
       }
 
       if (claimed.length === 0) {
