@@ -67,9 +67,20 @@ plus.
    Infomaniak. Sans DNS résolu, Caddy ne peut pas obtenir de certificat.
 2. **Ports 80 et 443 ouverts** dans le firewall Infomaniak. Le port 80 est
    nécessaire au renouvellement du certificat, pas seulement à l'installation.
-3. **Accès au dépôt** : `clixite/voxnote` est privé. Le serveur doit pouvoir le
-   cloner — par une clé de déploiement GitHub en lecture seule, générée sur le
-   VPS et ajoutée dans les réglages du dépôt.
+3. **Accès au dépôt** : `clixite/voxnote` est privé, et le script d'installation
+   vit dedans — œuf et poule. La sortie est le transfert d'agent SSH, qui laisse
+   GitHub voir la clé du poste local depuis le serveur **sans la copier dessus** :
+
+   ```bash
+   ssh -A -i <clé-locale> ubuntu@83.228.219.33
+   git clone git@github.com:clixite/voxnote.git /tmp/voxnote
+   sudo bash /tmp/voxnote/scripts/vps-install.sh
+   ```
+
+   La clé de déploiement que le script génère ne sert donc qu'aux **mises à jour
+   suivantes**, quand personne n'est connecté. Elle s'ajoute dans GitHub →
+   dépôt → Settings → Deploy keys, **sans** cocher « Allow write access » : le
+   serveur n'a besoin que de lire.
 
 ---
 
