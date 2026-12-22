@@ -164,15 +164,8 @@ export default function NoteList(props: NoteListProps) {
   const notes = snapshot?.notes;
 
   return (
-    <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-4 py-6">
-      <Link
-        href="/"
-        className="flex min-h-14 items-center self-start rounded-full border border-slate-600 px-5 text-sm font-medium text-slate-200 hover:bg-slate-800"
-      >
-        <span aria-hidden="true">←&nbsp;</span>
-        Enregistrer une note
-      </Link>
-      <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-semibold tracking-tight">
+    <div className="screen">
+      <h1 ref={headingRef} tabIndex={-1} className="text-display pt-4 font-bold">
         Mes notes
       </h1>
 
@@ -181,27 +174,33 @@ export default function NoteList(props: NoteListProps) {
       </div>
 
       {loadFailed && !notes && (
-        <div
-          role="alert"
-          className="flex flex-col gap-3 rounded-lg border border-red-500/60 bg-red-500/10 p-4 text-sm text-red-200"
-        >
+        <div role="alert" className="notice tone-danger">
           <p>Impossible de lire tes notes sur cet appareil.</p>
-          <button
-            type="button"
-            onClick={() => void load()}
-            className="min-h-14 rounded-full border border-red-400 px-4 font-medium"
-          >
+          <button type="button" onClick={() => void load()} className="btn btn-secondary">
             Réessayer
           </button>
         </div>
       )}
 
-      {!notes && !loadFailed && <p className="text-slate-400">Chargement de tes notes…</p>}
+      {!notes && !loadFailed && (
+        <div className="flex flex-col gap-2">
+          <p className="text-meta text-ink-muted">Chargement de tes notes…</p>
+          {[0, 1, 2].map((row) => (
+            <div key={row} aria-hidden="true" className="skeleton h-28" />
+          ))}
+        </div>
+      )}
 
       {notes?.length === 0 && (
-        <div className="rounded-2xl border border-slate-700 bg-slate-900 p-6 text-center">
-          <p className="text-lg font-medium">Tu n&apos;as pas encore de note.</p>
-          <p className="mt-2 text-sm text-slate-300">
+        <div className="card flex flex-col items-center gap-2 px-6 py-12 text-center">
+          <span aria-hidden="true" className="bg-accent-soft text-accent-text mb-2 flex size-16 items-center justify-center rounded-full">
+            <svg viewBox="0 0 24 24" className="size-8" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="9" y="3" width="6" height="11" rx="3" />
+              <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+            </svg>
+          </span>
+          <p className="text-title font-semibold">Tu n&apos;as pas encore de note.</p>
+          <p className="text-body text-ink-muted">
             Reviens à l&apos;écran d&apos;enregistrement, touche « Enregistrer » et parle. Ta note
             apparaîtra ici.
           </p>
@@ -209,7 +208,7 @@ export default function NoteList(props: NoteListProps) {
       )}
 
       {notes && notes.length > 0 && (
-        <ul aria-label="Notes, de la plus récente à la plus ancienne" className="flex flex-col gap-3">
+        <ul aria-label="Notes, de la plus récente à la plus ancienne" className="flex flex-col gap-4">
           {notes.slice(0, visibleCount).map((note) => (
             <NoteListItem
               key={note.id}
@@ -228,11 +227,18 @@ export default function NoteList(props: NoteListProps) {
         <button
           type="button"
           onClick={() => setVisibleCount((count) => count + NOTES_PAGE_SIZE)}
-          className="min-h-14 rounded-full border border-slate-600 px-5 text-sm font-medium text-slate-200 hover:bg-slate-800"
+          className="btn btn-secondary"
         >
           Afficher plus de notes ({notes.length - visibleCount} restantes)
         </button>
       )}
+
+      <div className="dock">
+        <Link href="/" className="btn btn-primary">
+          <span aria-hidden="true">←</span>
+          Enregistrer une note
+        </Link>
+      </div>
     </div>
   );
 }

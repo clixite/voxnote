@@ -23,7 +23,7 @@ const DISPLAY = {
     icon: "●",
     hint: "Enregistrement ouvert dans un autre onglet.",
     emptyText: "Enregistrement en cours",
-    className: "border-sky-400/60 text-sky-200",
+    className: "tone-info",
   },
   // `status` reste "recording" quand la session n'a jamais été arrêtée
   // proprement : annoncer « en cours » serait alors un mensonge.
@@ -32,35 +32,35 @@ const DISPLAY = {
     icon: "■",
     hint: "Cette note n'a pas été terminée correctement.",
     emptyText: "Enregistrement non terminé",
-    className: "border-orange-400/60 text-orange-200",
+    className: "tone-warn",
   },
   processing: {
     label: "Envoi ou transcription à terminer",
     icon: "…",
     hint: "Ça avance tout seul tant que VoxNote est ouverte.",
     emptyText: "Texte pas encore prêt",
-    className: "border-violet-400/60 text-violet-200",
+    className: "tone-neutral",
   },
   done: {
     label: "Terminée",
     icon: "✓",
     hint: "Prête à lire.",
     emptyText: "Aucune parole détectée",
-    className: "border-emerald-400/60 text-emerald-200",
+    className: "tone-ok",
   },
   partial: {
     label: "Partielle",
     icon: "◐",
     hint: "Une partie du texte manque. Ouvre la note pour réessayer.",
     emptyText: "Texte incomplet",
-    className: "border-amber-400/60 text-amber-200",
+    className: "tone-warn",
   },
   error: {
     label: "En erreur",
     icon: "!",
     hint: "Le texte n'a pas pu être obtenu. Ouvre la note pour réessayer.",
     emptyText: "Transcription impossible",
-    className: "border-red-400/60 text-red-200",
+    className: "tone-danger",
   },
 } satisfies Record<string, NoteStateDisplay>;
 

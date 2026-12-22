@@ -35,32 +35,39 @@ export default function NoteListItem({
       : `${segmentCount} segment${segmentCount > 1 ? "s" : ""}`;
 
   return (
-    <li className="flex flex-col gap-3 rounded-2xl border border-slate-700 bg-slate-900 p-3">
+    <li className="card flex flex-col overflow-hidden">
       <Link
         href={`/note/${note.id}`}
         prefetch={false}
         aria-label={[title, `État : ${state.label}`, `Durée ${duration}`, segments]
           .filter(Boolean)
           .join(", ")}
-        className="flex min-h-14 flex-col gap-2 rounded-xl p-2 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-sky-400"
+        className="hover:bg-sunken flex flex-col gap-2 p-4 transition-colors focus-visible:-outline-offset-2"
       >
-        <span className="text-base font-medium break-words text-slate-50">{title}</span>
-        <span
-          className={`self-start rounded-full border px-3 py-1 text-xs font-semibold ${state.className}`}
-        >
-          <span aria-hidden="true">{state.icon} </span>
-          {state.label}
+        <span className="text-body line-clamp-3 font-semibold break-words">{title}</span>
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <span className={`badge ${state.className}`}>
+            <span aria-hidden="true">{state.icon}</span>
+            {state.label}
+          </span>
+          <span className="text-meta text-ink-muted tabular-nums">
+            {duration}
+            {segments ? ` · ${segments}` : ""}
+          </span>
         </span>
-        <span className="text-sm text-slate-300">{state.hint}</span>
-        <span className="text-sm text-slate-400">
-          {duration}
-          {segments ? ` · ${segments}` : ""}
+        {/* Une note terminée n'a rien à expliquer : le badge suffit à l'œil. */}
+        <span className={note.status === "done" ? "sr-only" : "text-meta text-ink-muted"}>
+          {state.hint}
         </span>
       </Link>
 
-      <div role="group" aria-label={`Suppression : ${title}`} className="flex flex-col gap-2">
+      <div
+        role="group"
+        aria-label={`Suppression : ${title}`}
+        className="dark-bridge border-line flex flex-col gap-2 border-t p-2"
+      >
         {pendingDeletion && (
-          <p className="rounded-lg border border-amber-500/60 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
+          <p className="notice tone-warn">
             {pendingDeletion === "confirmed"
               ? "Audio supprimé du serveur, mais la note est encore sur cet appareil."
               : "Suppression non confirmée : l'audio de cette note n'est plus envoyé."}{" "}
@@ -68,11 +75,15 @@ export default function NoteListItem({
           </p>
         )}
         {isRecordingLive ? (
-          <p className="px-2 text-sm text-slate-400">
+          <p className="text-meta text-ink-muted px-2 py-1">
             Suppression impossible tant que l&apos;enregistrement continue dans un autre onglet.
           </p>
         ) : (
-          <DeleteNoteAction noteId={note.id} onDelete={onDelete} onDeleted={onDeleted} />
+          // Au repos, l'action irréversible reste discrète : elle ne doit pas
+          // concurrencer l'ouverture de la note.
+          <div className="flex flex-col [&>button]:self-end [&>button]:border-transparent">
+            <DeleteNoteAction noteId={note.id} onDelete={onDelete} onDeleted={onDeleted} />
+          </div>
         )}
       </div>
     </li>
