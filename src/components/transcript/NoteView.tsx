@@ -3,10 +3,12 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { useSharedUploadQueue } from "@/components/UploadQueueSection";
 import { createIndexedDbNoteStore } from "@/lib/store/indexeddb";
 import type { Note, NoteStore, Segment, Transcript } from "@/types/notes";
 
 import CompletenessNotice from "./CompletenessNotice";
+import FailedPassages from "./FailedPassages";
 import NoteActions from "./NoteActions";
 import { displayTitle, getCompleteness, noteDetails, resolveNoteText } from "./transcript";
 import { SAVE_DEBOUNCE_MS, useNoteTextEditor } from "./useNoteTextEditor";
@@ -47,6 +49,7 @@ export default function NoteView({
   const [state, setState] = useState<LoadState>({ phase: "loading" });
   const [unlocked, setUnlocked] = useState(false);
   const editor = useNoteTextEditor(store, noteId, debounceMs);
+  const queue = useSharedUploadQueue()?.queue;
 
   const incomplete =
     state.phase === "ready" && !getCompleteness(state.note, state.segments).complete;
@@ -127,6 +130,7 @@ export default function NoteView({
       </div>
 
       <CompletenessNotice completeness={completeness} textEdited={textEdited} />
+      <FailedPassages segments={segments} onRetry={queue?.retrySegment} />
 
       <label htmlFor="transcript" className="text-sm font-medium text-slate-200">
         Texte de la note

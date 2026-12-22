@@ -2,11 +2,14 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createDeleteNote } from "@/components/deleteNote";
+import { UploadQueueProvider } from "@/components/UploadQueueSection";
 import { createMemoryNoteStore } from "@/lib/store/memory";
 import type { NoteStore, SegmentStatus } from "@/types/notes";
 
 import { readDraft, writeDraft } from "./draftJournal";
 import NoteView from "./NoteView";
+
+vi.mock("next/navigation", () => ({ usePathname: () => "/note/x" }));
 
 const writeText = vi.fn<(text: string) => Promise<void>>();
 
@@ -132,6 +135,35 @@ describe("NoteView", () => {
     writeDraft(noteId, "secret");
     await createDeleteNote(store, vi.fn().mockResolvedValue(new Response(null)))(noteId);
     expect(readDraft(noteId)).toBeNull();
+  });
+
+  it("réessaie depuis la note un passage en erreur", async () => {
+    const { store, noteId } = await seed([
+      { seq: 0, text: "début" },
+      { seq: 1, status: "error" },
+    ]);
+    const transcribeSegment = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("encore"))
+      .mockResolvedValue({ text: "fin", provider: "groq" });
+    render(
+      <UploadQueueProvider
+        store={store}
+        uploadSegment={async () => "https://blob.example/x"}
+        transcribeSegment={transcribeSegment}
+        isOnline={() => true}
+      >
+        <NoteView noteId={noteId} store={store} pollMs={10} />
+      </UploadQueueProvider>,
+    );
+    // La file a fait son essai automatique, qui échoue : elle attend son délai.
+    await waitFor(() => expect(transcribeSegment).toHaveBeenCalledTimes(1));
+    const retry = await screen.findByRole("button", { name: "Réessayer le passage 2" });
+    await waitFor(() => expect(retry).toBeEnabled());
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(screen.queryByTestId("incomplete-notice")).toBeNull());
+    expect((await textbox()).value).toBe("début\n\nfin");
   });
 
   it("ne renvoie plus vers l'accueil pour faire avancer l'envoi", async () => {
