@@ -1,36 +1,33 @@
 /**
- * Point d'entrée du module blob vers le SDK `@vercel/blob` : toute fonction
- * qui a besoin du SDK doit être exposée ici, avec le token injecté via
- * `getBlobConfig()` (jamais le repli implicite du SDK sur
- * `process.env.BLOB_READ_WRITE_TOKEN`, dont le message d'erreur est anglais
- * et pensé pour un développeur — voir `env.ts`). C'est ce qui permet aux
- * tests d'intégration des routes de doubler ce module avec
- * `vi.mock("@/lib/blob/store")`, sans jamais avoir besoin d'un vrai token ni
- * d'accès réseau à Vercel.
+ * Seule porte d'entrée vers le stockage audio. Deux implémentations, choisies
+ * par `AUDIO_STORAGE` : Vercel Blob (ci-dessous, via le SDK) ou le disque du
+ * serveur (`./local.ts`). Les routes et la transcription ne voient que ces
+ * fonctions ; les tests les doublent avec `vi.mock("@/lib/blob/store")`.
  *
- * État réel au moment d'écrire ce commentaire : `src/app/api/transcribe/route.ts`
- * et `src/lib/transcription/audio-source.ts` importent encore `head`/`get`
- * directement depuis `@vercel/blob`, sans passer par `headBlob`/
- * `getBlobStream` ci-dessous — donc sans jamais atteindre le message
- * français si `BLOB_READ_WRITE_TOKEN` manque (relevé en revue). C'est un
- * signalement à l'agent propriétaire de `src/lib/transcription/**`, hors de
- * mon périmètre (`src/lib/blob/**`, `src/app/api/blob/**`,
- * `src/app/api/cron/**`) : je ne les modifie pas moi-même. Une fois ce
- * module migré de son côté, ce paragraphe devient obsolète — le retirer.
+ * Côté Vercel, le token est toujours injecté via `getBlobConfig()`, jamais le
+ * repli implicite du SDK, dont le message d'erreur est anglais (voir `env.ts`).
  */
 import { del, get, head, list } from "@vercel/blob";
-import type {
-  GetBlobResult,
-  GetCommandOptions,
-  HeadBlobResult,
-} from "@vercel/blob";
+import type { GetCommandOptions, HeadBlobResult } from "@vercel/blob";
 import {
   handleUpload,
   type HandleUploadBody,
   type HandleUploadOptions,
 } from "@vercel/blob/client";
 
-import { getBlobConfig } from "./env";
+import { getAudioStorageKind, getBlobConfig } from "./env";
+import * as local from "./local";
+
+function isLocal(): boolean {
+  return getAudioStorageKind() === "local";
+}
+
+/** Ce que la transcription lit d'un segment, quel que soit le stockage. */
+export interface AudioDownload {
+  statusCode: number;
+  stream: ReadableStream<Uint8Array> | null;
+  blob: { contentType: string | null };
+}
 
 export interface BlobFile {
   url: string;
@@ -48,6 +45,10 @@ export interface BlobFile {
 export async function* listBlobPagesByPrefix(
   prefix: string,
 ): AsyncGenerator<BlobFile[]> {
+  if (isLocal()) {
+    yield* local.listSegmentPages(prefix);
+    return;
+  }
   const { token } = getBlobConfig();
   let cursor: string | undefined;
 
@@ -94,6 +95,7 @@ const DELETE_BATCH_SIZE = 250;
  */
 export async function deleteBlobs(urls: string[]): Promise<void> {
   if (urls.length === 0) return;
+  if (isLocal()) return local.deleteSegments(urls);
   const { token } = getBlobConfig();
 
   for (let i = 0; i < urls.length; i += DELETE_BATCH_SIZE) {
@@ -121,29 +123,45 @@ export async function generateUploadToken(
 }
 
 /**
- * Passe-plat vers `head` (métadonnées d'un blob : taille, type, date
- * d'upload...), token injecté explicitement. Exposée pour
- * `src/lib/transcription/**` (voir le signalement en tête de fichier) :
- * cette fonction n'a pas encore d'appelant dans ce module.
+ * Écrit un segment reçu par le serveur. Stockage local uniquement : avec Vercel
+ * Blob, le client téléverse lui-même (voir `generateUploadToken`). Renvoie la
+ * référence à repasser à la transcription.
  */
-export async function headBlob(urlOrPathname: string): Promise<HeadBlobResult> {
+export async function saveSegment(
+  noteId: string,
+  seq: number,
+  bytes: Uint8Array,
+): Promise<string> {
+  return local.writeSegment(noteId, seq, bytes);
+}
+
+/** Chemin logique (`audio/{noteId}/{seq}`) d'un segment existant. */
+export async function headBlob(
+  urlOrPathname: string,
+): Promise<Partial<HeadBlobResult> & { pathname: string }> {
+  if (isLocal()) return local.headSegment(urlOrPathname);
   const { token } = getBlobConfig();
   return head(urlOrPathname, { token });
 }
 
 /**
- * Passe-plat vers `get` (téléchargement d'un blob), token injecté
- * explicitement. `access: "private"` est fixé ici, jamais paramétrable :
- * tous les blobs audio de VoxNote sont privés (voir
- * `src/app/api/blob/upload-token/route.ts`), rien n'a de raison légitime
- * d'en lire un en mode public. Exposée pour `src/lib/transcription/**` (voir
- * le signalement en tête de fichier) : cette fonction n'a pas encore
- * d'appelant dans ce module.
+ * Contenu d'un segment, `null` s'il n'existe pas. `access: "private"` est fixé
+ * ici, jamais paramétrable : tous les blobs audio de VoxNote sont privés.
  */
 export async function getBlobStream(
   urlOrPathname: string,
   options?: Omit<GetCommandOptions, "access" | "token">,
-): Promise<GetBlobResult | null> {
+): Promise<AudioDownload | null> {
+  if (isLocal()) {
+    const bytes = await local.readSegment(urlOrPathname);
+    if (!bytes) return null;
+    return {
+      statusCode: 200,
+      stream: new Response(bytes).body,
+      // Le type réel est celui annoncé par la requête de transcription.
+      blob: { contentType: "application/octet-stream" },
+    };
+  }
   const { token } = getBlobConfig();
   return get(urlOrPathname, { ...options, access: "private", token });
 }

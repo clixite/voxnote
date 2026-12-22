@@ -65,10 +65,14 @@ export function parseUploadTokenPayload(
     );
   }
 
-  const { noteId, seq, mimeType, sizeBytes } = parsed as Record<
-    string,
-    unknown
-  >;
+  return validateUploadFields(parsed as Record<string, unknown>);
+}
+
+/** Contrôles communs à l'émission de jeton (Vercel) et à l'upload direct (local). */
+export function validateUploadFields(
+  fields: Record<string, unknown>,
+): UploadTokenPayload {
+  const { noteId, seq, mimeType, sizeBytes } = fields;
 
   if (typeof noteId !== "string" || !UUID_PATTERN.test(noteId)) {
     throw new UploadValidationError("Identifiant de note invalide.");

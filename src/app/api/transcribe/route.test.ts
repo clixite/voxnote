@@ -1,4 +1,8 @@
 // @vitest-environment node
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/blob/store", () => ({
@@ -6,6 +10,7 @@ vi.mock("@/lib/blob/store", () => ({
   getBlobStream: vi.fn(),
 }));
 
+import { localRefFor, writeSegment } from "@/lib/blob/local";
 import { getBlobStream, headBlob } from "@/lib/blob/store";
 
 import { resetRateLimitStateForTests } from "@/lib/transcription/rate-limit";
@@ -18,6 +23,7 @@ const NOTE_ID = "550e8400-e29b-41d4-a716-446655440000";
 const SEQ = 0;
 const BLOB_URL = `https://example.public.blob.vercel-storage.com/audio/${NOTE_ID}/0`;
 const MIME_TYPE = "audio/webm";
+let audioDir = "";
 
 let ipCounter = 0;
 /** Une IP différente par test pour ne pas hériter du rate limiting d'un autre cas. */
@@ -451,5 +457,54 @@ describe("POST /api/transcribe", () => {
       message: "Trop de demandes de transcription en peu de temps. Réessaie dans quelques minutes.",
       retryable: true,
     });
+  });
+});
+
+describe("POST /api/transcribe en stockage local", () => {
+  beforeEach(async () => {
+    resetRateLimitStateForTests();
+    vi.clearAllMocks();
+    const actual = await vi.importActual<typeof import("@/lib/blob/store")>("@/lib/blob/store");
+    vi.mocked(headBlob).mockImplementation(actual.headBlob);
+    vi.mocked(getBlobStream).mockImplementation(actual.getBlobStream);
+    audioDir = await mkdtemp(path.join(tmpdir(), "voxnote-transcribe-"));
+    vi.stubEnv("AUDIO_STORAGE", "local");
+    vi.stubEnv("AUDIO_DIR", audioDir);
+    vi.stubEnv("TRANSCRIBE_PROVIDER", "groq");
+    vi.stubEnv("GROQ_API_KEY", "sk-groq-test");
+    await writeSegment(NOTE_ID, SEQ, new Uint8Array([1, 2, 3]));
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    await rm(audioDir, { recursive: true, force: true });
+  });
+
+  it("transcrit le segment lu sur le disque", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { text: "bonjour", language: "fr" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await POST(transcribeRequest(validBody({ blobUrl: localRefFor(NOTE_ID, SEQ) })));
+
+    expect(response.status).toBe(200);
+    const file = (fetchMock.mock.calls[0]![1].body as FormData).get("file") as File;
+    expect(Array.from(new Uint8Array(await file.arrayBuffer()))).toEqual([1, 2, 3]);
+  });
+
+  it.each([
+    localRefFor(NOTE_ID, 1),
+    localRefFor("3fa85f64-5717-4562-b3fc-2c963f66afa6", SEQ),
+    `local:audio/${NOTE_ID}/../${NOTE_ID}/0`,
+    "file:///etc/passwd",
+    BLOB_URL,
+  ])("refuse la référence %s sans appeler le provider", async (blobUrl) => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await POST(transcribeRequest(validBody({ blobUrl })));
+
+    expect(response.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

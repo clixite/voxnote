@@ -231,3 +231,22 @@ describe("POST /api/blob/upload-token", () => {
     expect(json.retryable).toBe(true);
   });
 });
+
+describe("POST /api/blob/upload-token en stockage local", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("n'émet aucun jeton", async () => {
+    resetRateLimitStateForTests();
+    vi.stubEnv("AUDIO_STORAGE", "local");
+    vi.stubEnv("BLOB_READ_WRITE_TOKEN", VALID_TOKEN);
+
+    const response = await POST(
+      generateTokenRequest({ pathname: `audio/${NOTE_ID}/0`, clientPayload: validClientPayload() }),
+    );
+
+    expect(response.status).toBe(404);
+    expect((await response.json()).clientToken).toBeUndefined();
+  });
+});

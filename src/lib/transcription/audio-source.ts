@@ -1,5 +1,5 @@
 /**
- * Téléchargement de l'audio d'un segment depuis Vercel Blob, pour le compte
+ * Lecture de l'audio d'un segment (Vercel Blob ou disque local), pour le compte
  * d'un provider (`transcribe({ audioUrl })` ne reçoit jamais le binaire,
  * seulement l'URL — voir `./types.ts`).
  *
@@ -10,7 +10,10 @@
  * anglais ne serait jamais vu par l'utilisatrice). Un `fetch` nu sur l'URL
  * échouerait de toute façon : le blob est privé (`docs/ARCHITECTURE.md`).
  *
- * Ce n'est PAS ce module qui décide si `audioUrl` appartient à notre store —
+ * En stockage local, `audioUrl` est une référence `local:audio/{noteId}/{seq}` :
+ * `@/lib/blob/local` refuse tout ce qui ne désigne pas un fichier d'`AUDIO_DIR`.
+ *
+ * Côté Vercel, ce n'est PAS ce module qui décide si `audioUrl` est à nous :
  * cette vérification (garde anti-SSRF) est faite une fois, en amont, par la
  * route (`headBlob()`, voir `src/app/api/transcribe/route.ts`) avant même
  * d'appeler un provider.
@@ -44,7 +47,7 @@ export async function downloadBlobAudio(
   }
 
   const bytes = await readStreamToBytes(result.stream);
-  return { bytes, contentType: result.blob.contentType };
+  return { bytes, contentType: result.blob.contentType ?? "application/octet-stream" };
 }
 
 async function readStreamToBytes(

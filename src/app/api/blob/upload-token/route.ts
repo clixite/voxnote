@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { getClientIp } from "@/lib/auth/ip";
-import { BlobConfigError } from "@/lib/blob/env";
+import { BlobConfigError, getAudioStorageKind } from "@/lib/blob/env";
 import { isRateLimited, recordRequest } from "@/lib/blob/rateLimit";
 import { generateUploadToken, type HandleUploadBody } from "@/lib/blob/store";
 import {
@@ -76,6 +76,19 @@ export async function POST(request: Request): Promise<NextResponse> {
   }
 
   try {
+    // En stockage local, l'audio passe par `PUT /api/audio/[noteId]/[seq]` :
+    // aucun jeton Vercel n'a de raison d'être émis.
+    if (getAudioStorageKind() === "local") {
+      return jsonError(
+        {
+          error: "BAD_REQUEST",
+          message: "Cet envoi n'est pas disponible sur ce serveur. Recharge la page.",
+          retryable: false,
+        },
+        404,
+      );
+    }
+
     const jsonResponse = await generateUploadToken({
       request,
       body: body as HandleUploadBody,

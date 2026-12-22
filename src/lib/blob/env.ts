@@ -1,5 +1,6 @@
 /**
- * Configuration Vercel Blob : lecture et VALIDATION de `BLOB_READ_WRITE_TOKEN`.
+ * Configuration du stockage audio : `AUDIO_STORAGE`, `AUDIO_DIR` (local) et
+ * `BLOB_READ_WRITE_TOKEN` (Vercel Blob).
  *
  * Même discipline que `src/lib/auth/env.ts` : la validation se déclenche à
  * l'USAGE (premier appel de `getBlobConfig`, donc à la première requête qui
@@ -16,11 +17,41 @@
  * de son repli implicite.
  */
 
+import path from "node:path";
+
 export class BlobConfigError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "BlobConfigError";
   }
+}
+
+export type AudioStorageKind = "vercel" | "local";
+
+/**
+ * Sans `AUDIO_STORAGE`, on reste sur Vercel Blob : un déploiement existant ne
+ * change pas de comportement. Une valeur inconnue est une erreur, jamais un
+ * repli silencieux qui enverrait l'audio ailleurs que prévu.
+ */
+export function getAudioStorageKind(): AudioStorageKind {
+  const value = process.env.AUDIO_STORAGE || "vercel";
+  if (value !== "vercel" && value !== "local") {
+    throw new BlobConfigError(
+      "Le stockage audio n'est pas configuré (AUDIO_STORAGE doit valoir « vercel » ou « local »).",
+    );
+  }
+  return value;
+}
+
+/** Dossier des segments en stockage local. Absolu, sans valeur par défaut. */
+export function getAudioDir(): string {
+  const dir = process.env.AUDIO_DIR;
+  if (!dir || !path.isAbsolute(dir)) {
+    throw new BlobConfigError(
+      "Le stockage audio n'est pas configuré (AUDIO_DIR doit être un chemin absolu).",
+    );
+  }
+  return path.resolve(dir);
 }
 
 export interface BlobConfig {
