@@ -92,6 +92,18 @@ export default function DeleteNoteAction({ noteId, onDelete, onDeleted }: Delete
         L&apos;audio (sur le serveur) et le texte (sur cet appareil) seront
         effacés. Cette action est irréversible.
       </p>
+      {/* Toujours présente : une région ajoutée déjà remplie n'est pas annoncée. */}
+      <p role="status" className="flex items-center gap-2 font-medium text-slate-100 empty:hidden">
+        {isDeleting && (
+          <>
+            <span
+              aria-hidden="true"
+              className="size-4 shrink-0 rounded-full border-2 border-slate-100 border-t-transparent motion-safe:animate-spin"
+            />
+            Suppression en cours. Cela peut prendre quelques secondes : garde VoxNote ouverte.
+          </>
+        )}
+      </p>
       <div className="flex flex-wrap gap-2">
         <button
           type="button"

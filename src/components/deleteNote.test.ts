@@ -1,8 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createFakeNoteStore } from "@/lib/recorder/test-utils";
 
 import { createDeleteNote } from "./deleteNote";
+
+const uploads = vi.hoisted(() => ({
+  cancelNoteUploads: vi.fn<(noteId: string) => Promise<void>>(),
+  restoreNoteUploads: vi.fn<(noteId: string) => void>(),
+}));
+vi.mock("@/hooks/useUploadQueue", () => uploads);
 
 function jsonResponse(status: number, body: unknown): Response {
   return {
@@ -13,6 +19,48 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 describe("createDeleteNote", () => {
+  beforeEach(() => {
+    uploads.cancelNoteUploads.mockReset().mockResolvedValue(undefined);
+    uploads.restoreNoteUploads.mockReset();
+  });
+
+  it("attend la fin de l'annulation des envois avant d'appeler le DELETE", async () => {
+    const store = createFakeNoteStore();
+    const note = await store.createNote({ lang: "fr" });
+    let release!: () => void;
+    uploads.cancelNoteUploads.mockReturnValue(new Promise<void>((resolve) => (release = resolve)));
+    const fetchImpl = vi.fn(async () => jsonResponse(200, { deletedBlobs: 1 }));
+
+    const deletion = createDeleteNote(store, fetchImpl as unknown as typeof fetch)(note.id);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(uploads.cancelNoteUploads).toHaveBeenCalledWith(note.id);
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    release();
+    await deletion;
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(uploads.restoreNoteUploads).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["la route répond en erreur", async () => jsonResponse(502, {})],
+    [
+      "le réseau est coupé",
+      async (): Promise<Response> => {
+        throw new TypeError("Failed to fetch");
+      },
+    ],
+  ])("relance les envois de la note si %s", async (_, respond) => {
+    const store = createFakeNoteStore();
+    const note = await store.createNote({ lang: "fr" });
+
+    await expect(createDeleteNote(store, vi.fn(respond))(note.id)).rejects.toThrow();
+
+    expect(uploads.restoreNoteUploads).toHaveBeenCalledWith(note.id);
+  });
+
   it("supprime en local seulement après un succès serveur, dans cet ordre", async () => {
     const store = createFakeNoteStore();
     const note = await store.createNote({ lang: "fr" });

@@ -67,4 +67,19 @@ describe("DeleteNoteAction", () => {
     await waitFor(() => expect(onDeleted).toHaveBeenCalledWith("note-1"));
     expect(onDelete).toHaveBeenCalledTimes(2);
   });
+
+  it("montre que la suppression est en cours et ignore un second clic", () => {
+    const onDelete = vi.fn(() => new Promise<void>(() => {}));
+    render(<DeleteNoteAction noteId="note-1" onDelete={onDelete} onDeleted={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /supprimer cette note/i }));
+    fireEvent.click(screen.getByRole("button", { name: /confirmer la suppression/i }));
+
+    expect(screen.getByRole("status")).toHaveTextContent(/suppression en cours/i);
+    const confirm = screen.getByRole("button", { name: /suppression…/i });
+    expect(confirm).toBeDisabled();
+    expect(screen.getByRole("button", { name: /annuler/i })).toBeDisabled();
+    fireEvent.click(confirm);
+    expect(onDelete).toHaveBeenCalledTimes(1);
+  });
 });

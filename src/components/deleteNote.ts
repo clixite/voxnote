@@ -9,8 +9,13 @@
  * avant de savoir si le serveur a réussi ferait disparaître la note de
  * l'écran en laissant son audio en ligne : une suppression qui *paraît*
  * complète sans l'être, pire qu'un échec visible.
+ *
+ * Avant tout cela, les envois de la note sont annulés et ATTENDUS : un envoi
+ * encore en vol pendant le `DELETE` déposerait ensuite un blob que le serveur
+ * n'a pas listé, donc de l'audio orphelin.
  */
 import { clearDraft } from "@/components/transcript/draftJournal";
+import { cancelNoteUploads, restoreNoteUploads } from "@/hooks/useUploadQueue";
 import type { ApiErrorBody } from "@/types/api";
 import type { NoteStore } from "@/types/notes";
 
@@ -27,7 +32,7 @@ const GENERIC_ERROR_MESSAGE =
  * `getUserMedia` dans `useRecorder`) ; en production c'est `fetch` global.
  */
 export function createDeleteNote(store: NoteStore, fetchImpl: typeof fetch = fetch): DeleteNoteFn {
-  return async function deleteNote(noteId: string): Promise<void> {
+  async function deleteEverywhere(noteId: string): Promise<void> {
     let response: Response;
     try {
       response = await fetchImpl(`/api/notes/${noteId}`, { method: "DELETE" });
@@ -50,5 +55,17 @@ export function createDeleteNote(store: NoteStore, fetchImpl: typeof fetch = fet
     await store.deleteNote(noteId);
     // RGPD : le brouillon de secours contient lui aussi le texte.
     clearDraft(noteId);
+  }
+
+  return async function deleteNote(noteId: string): Promise<void> {
+    // Peut durer quelques secondes : la demande de jeton en vol n'est pas interruptible.
+    await cancelNoteUploads(noteId);
+    try {
+      await deleteEverywhere(noteId);
+    } catch (error) {
+      // Sans ça, la note resterait bloquée hors de la file jusqu'au rechargement.
+      restoreNoteUploads(noteId);
+      throw error;
+    }
   };
 }
