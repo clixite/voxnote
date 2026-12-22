@@ -117,6 +117,11 @@ export class RecorderEngine {
   private cycleStartedAt = 0;
   private cappedThisCycle = false;
   private cycleTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Résolue quand le `MediaRecorder` du cycle a émis `stop`, donc toutes ses données. */
+  private cycleFlushed: Promise<void> = Promise.resolve();
+  private settleCycleFlush: () => void = () => {};
+  /** Après `dispose()`, plus aucun cycle ne doit démarrer : personne ne l'arrêterait. */
+  private disposed = false;
 
   private readonly listeners = new Set<RecorderEngineListener>();
   /** File sérialisée : évite toute réentrance entre un appel manuel (pause/stop) et le minuteur. */
@@ -251,34 +256,19 @@ export class RecorderEngine {
   }
 
   /**
-   * Nettoyage best-effort au démontage du composant appelant.
-   *
-   * Tente de persister le segment en cours en best-effort, sans le garantir
-   * : `useEffect` ne peut pas attendre un cleanup asynchrone, donc c'est un
-   * fire-and-forget passé par la même file sérialisée que les autres
-   * opérations (`enqueue`), une erreur ici est avalée volontairement — plus
-   * personne n'observe ce moteur une fois démonté, un throw ne ferait que
-   * produire une rejection non gérée sans destinataire.
-   *
-   * Résiduel documenté (revue d'architecture) : le `MediaRecorder` lui-même
-   * n'est pas explicitement arrêté ici en dehors de ce best-effort — s'il
-   * échoue ou n'a pas le temps de s'exécuter, il ne s'éteint qu'indirectement
-   * quand l'appelant relâche le `MediaStream` juste après (le hook fait ça
-   * dans le même effet de démontage). Pas atteignable aujourd'hui (Phase 2 :
-   * une seule page, rien ne démonte ce composant en cours d'enregistrement),
-   * mais la Phase 4 ajoute `/note/[id]` et une navigation ailleurs rendra ce
-   * chemin réel. Si ce best-effort se révèle insuffisant à l'usage (le
-   * segment en cours d'une note ouverte puis fermée depuis `/note/[id]`
-   * manque), la vraie solution est de rendre l'arrêt asynchrone et
-   * explicitement attendu (ex. `beforeunload`/navigation confirmée côté UI
-   * appelant `stop()`) plutôt que de complexifier ce cleanup synchrone.
+   * Abandon par l'appelant (démontage) : plus aucun nouveau cycle, et le
+   * segment en cours est fermé, assemblé et persisté. La promesse se résout
+   * une fois l'écriture terminée : l'appelant ne doit relâcher les pistes du
+   * `MediaStream` qu'APRÈS, sinon le `MediaRecorder` n'a plus le temps
+   * d'émettre ses dernières données. Ne rejette jamais (plus personne
+   * n'observe ce moteur). Ne change pas `state` : un `stop()` mis en file
+   * ensuite reste valide et se résout après cette écriture.
    */
-  dispose(): void {
+  dispose(): Promise<void> {
+    this.disposed = true;
     this.clearCycleTimer();
-    if (this.currentRecorder && this.state === "recording") {
-      void this.enqueue(() => this.closeCurrentSegment()).catch(() => {});
-    }
     this.listeners.clear();
+    return this.enqueue(() => this.closeCurrentSegment()).catch(() => {});
   }
 
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
@@ -313,6 +303,8 @@ export class RecorderEngine {
   }
 
   private async beginCycle(): Promise<void> {
+    if (this.disposed) return;
+
     const remaining = this.maxDurationMs - this.accumulatedMs;
     if (remaining <= 0) {
       await this.finishOnCap();
@@ -329,10 +321,19 @@ export class RecorderEngine {
       recorder.ondataavailable = (event: BlobEvent) => {
         if (event.data && event.data.size > 0) this.cycleChunks.push(event.data);
       };
-      this.currentRecorder = recorder;
+      // Écouté dès le départ : un recorder peut s'arrêter de lui-même (piste
+      // coupée par l'OS), ses données arrivant après le passage à `inactive`.
+      const flushed = new Promise<void>((resolve) => {
+        this.settleCycleFlush = resolve;
+        recorder.onstop = () => resolve();
+      });
       // Pas de timeslice (voir le commentaire d'en-tête du fichier) : un seul
       // morceau, émis par `stop()`, couvre tout le cycle.
       recorder.start();
+      // Seulement après un `start()` réussi : un recorder jamais démarré
+      // n'émettra jamais `stop`, et sa fermeture attendrait sans fin.
+      this.currentRecorder = recorder;
+      this.cycleFlushed = flushed;
 
       this.cycleTimer = setTimeout(() => {
         this.enqueue(() => this.onCycleTimerFired()).catch(() => {
@@ -458,16 +459,17 @@ export class RecorderEngine {
   }
 
   private stopRecorderAndFlush(recorder: MediaRecorder): Promise<void> {
+    const flushed = this.cycleFlushed;
+    const settle = this.settleCycleFlush;
     return new Promise((resolve, reject) => {
-      if (recorder.state === "inactive") {
-        resolve();
-        return;
-      }
-      recorder.onstop = () => resolve();
       recorder.onerror = () => {
         reject(new RecorderError("unknown", messageFor("unknown")));
+        // Un nouvel essai ne doit pas attendre un `stop` qui ne viendra plus.
+        settle();
       };
-      recorder.stop();
+      // `inactive` ne veut pas dire « données reçues » : on attend `stop`.
+      void flushed.then(resolve);
+      if (recorder.state !== "inactive") recorder.stop();
     });
   }
 

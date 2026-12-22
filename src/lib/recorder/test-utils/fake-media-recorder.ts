@@ -5,9 +5,10 @@
  *   l'API réelle, mais `RecorderEngine` ne lui en passe plus aucun (C1 de la
  *   revue d'architecture — voir docs/ARCHITECTURE.md, section Segmentation) :
  *   `startCalls` garde une trace de chaque appel pour le vérifier ;
- * - `stop()` émet un morceau final (tout ce qui a été capté depuis `start()`)
- *   puis déclenche `onstop` de façon asynchrone (microtâche), comme un vrai
- *   `MediaRecorder` ; `stopCallCount` compte les appels ;
+ * - `stop()` passe à `inactive` tout de suite, mais le morceau final puis
+ *   `onstop` n'arrivent qu'ensuite (microtâche), comme un vrai
+ *   `MediaRecorder` ; si les pistes ont été coupées entre-temps, ce morceau est
+ *   perdu ; `stopCallCount` compte les appels ;
  * - `isTypeSupported` est piloté explicitement par les tests via
  *   `FakeMediaRecorder.supportedTypes`, jamais deviné.
  *
@@ -91,11 +92,12 @@ export class FakeMediaRecorder {
       clearInterval(this.timesliceTimer);
       this.timesliceTimer = undefined;
     }
-    // Morceau final : un vrai MediaRecorder émet toujours un dernier
-    // `dataavailable` avant `stop`, avec le reliquat du buffer interne.
-    this.emitChunk();
     this.state = "inactive";
+    // Latence réelle : le dernier `dataavailable` n'est pas émis par l'appel à
+    // `stop()` lui-même. Des pistes coupées avant son émission le vident.
     queueMicrotask(() => {
+      const tracks = this.stream.getTracks();
+      if (!tracks.every((track) => track.readyState === "ended")) this.emitChunk();
       if (this.failOnStop) {
         this.onerror?.(new Event("error"));
       } else {

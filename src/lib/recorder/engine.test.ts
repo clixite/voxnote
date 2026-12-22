@@ -223,6 +223,47 @@ describe("RecorderEngine", () => {
     expect(segments[0]?.durationMs).toBe(2000);
   });
 
+  it("dispose() ne se résout qu'une fois le segment écrit, et ne laisse démarrer aucun cycle ensuite", async () => {
+    const { store, engine, note } = await setup({ segmentMs: 1000 });
+    const starting = engine.start();
+    await starting;
+
+    await engine.dispose();
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(await store.listSegments(note.id)).toHaveLength(1);
+    expect(FakeMediaRecorder.instances).toHaveLength(1);
+    expect(FakeMediaRecorder.instances[0]!.state).toBe("inactive");
+  });
+
+  it("dispose() pendant une rotation de segment ne redémarre pas le micro", async () => {
+    const { store, engine, note } = await setup({ segmentMs: 1000 });
+    await engine.start();
+    const append = store.appendSegment.bind(store);
+    let disposing: Promise<void> | undefined;
+    vi.spyOn(store, "appendSegment").mockImplementation(async (input) => {
+      disposing = engine.dispose();
+      return append(input);
+    });
+
+    await vi.advanceTimersByTimeAsync(1000);
+    await disposing;
+
+    expect(await store.listSegments(note.id)).toHaveLength(1);
+    expect(FakeMediaRecorder.instances).toHaveLength(1);
+  });
+
+  it("recorder déjà inactif de lui-même : attend ses dernières données avant d'assembler le segment", async () => {
+    const { store, engine, note } = await setup({ segmentMs: 5000 });
+    await engine.start();
+
+    FakeMediaRecorder.instances[0]!.stop(); // arrêt hors du moteur, données pas encore émises
+    await engine.stop();
+
+    const [segment] = await store.listSegments(note.id);
+    expect(segment!.blob.size).toBeGreaterThan(0);
+  });
+
   describe("reprise d'une note existante (refresh en cours d'enregistrement)", () => {
     it("reprend la numérotation après les segments déjà persistés : le prochain seq est le max existant + 1, pas 0", async () => {
       const { store, engine, note } = await setup({ segmentMs: 1000 });

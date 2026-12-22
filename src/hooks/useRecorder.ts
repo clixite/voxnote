@@ -197,6 +197,19 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
     streamRef.current = null;
   }, []);
 
+  // Relâchement quand le segment en cours peut ne pas être écrit (démontage,
+  // nouveau démarrage) : les pistes ne sont coupées qu'APRÈS sa persistance.
+  // `engineRef` est conservé, pour qu'un `stop()` appelé ensuite par l'écran
+  // attende la même écriture.
+  const releaseCapture = useCallback(() => {
+    const engine = engineRef.current;
+    const stream = streamRef.current;
+    streamRef.current = null;
+    const stopTracks = () => stream?.getTracks().forEach((track) => track.stop());
+    if (engine) void engine.dispose().then(stopTracks);
+    else stopTracks();
+  }, []);
+
   const start = useCallback(
     async (lang: LangSetting, startOptions: StartRecordingOptions = {}) => {
       // Défensif, avant tout le reste : si un stream ou un AudioContext
@@ -204,7 +217,7 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
       // erreur), on ne les écrase jamais sans les arrêter d'abord — sinon
       // leur micro reste ouvert indéfiniment, le premier devenant impossible
       // à arrêter (BLOQUANT B2 de la revue d'architecture).
-      teardownStream();
+      releaseCapture();
       stopVuMeter();
 
       setErrorMessage(undefined);
@@ -307,6 +320,7 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
       startVuMeter,
       stopVuMeter,
       teardownStream,
+      releaseCapture,
     ],
   );
 
@@ -344,8 +358,7 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
 
   useEffect(() => {
     return () => {
-      engineRef.current?.dispose();
-      teardownStream();
+      releaseCapture();
       stopVuMeter();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- nettoyage au démontage uniquement

@@ -492,3 +492,79 @@ describe("useRecorder", () => {
     });
   });
 });
+
+/** Flux dont les pistes passent réellement à `ended`, pour observer le relâchement. */
+function liveStream() {
+  const stream = createFakeMediaStream();
+  const track = stream.getTracks()[0]!;
+  return { stream, track };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+function recorderOptions(store: ReturnType<typeof createMemoryNoteStore>, getUserMedia: () => Promise<MediaStream>) {
+  return {
+    store,
+    getUserMedia,
+    isTypeSupported: (t: string) => FakeMediaRecorder.isTypeSupported(t),
+    createMediaRecorder: (s: MediaStream, o: MediaRecorderOptions) =>
+      new FakeMediaRecorder(s, o) as unknown as MediaRecorder,
+  };
+}
+
+async function settle() {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+}
+
+describe("quitter l'écran en cours d'enregistrement : le dernier segment survit", () => {
+  beforeEach(() => setSupported("audio/webm;codecs=opus"));
+
+  it("le segment en cours est persisté AVEC ses données avant que les pistes soient coupées", async () => {
+    const store = createMemoryNoteStore();
+    const { stream, track } = liveStream();
+    const gate = deferred<void>();
+    const append = store.appendSegment.bind(store);
+    const appendSpy = vi.spyOn(store, "appendSegment").mockImplementation(async (input) => {
+      await gate.promise;
+      return append(input);
+    });
+
+    const { result, unmount } = renderHook(() =>
+      useRecorder(recorderOptions(store, async () => stream)),
+    );
+    await act(async () => {
+      await result.current.start("fr");
+    });
+    const { noteId, stop } = result.current;
+
+    unmount();
+    // Comme l'écran : `stop()` après le nettoyage du hook, puis clôture de la note.
+    let stopped = false;
+    const stopping = stop().then(() => {
+      stopped = true;
+    });
+    await settle();
+
+    expect(appendSpy).toHaveBeenCalledTimes(1);
+    expect(appendSpy.mock.calls[0]![0].blob.size).toBeGreaterThan(0);
+    expect(track.readyState).toBe("live"); // écriture encore en cours
+    expect(stopped).toBe(false);
+
+    gate.resolve();
+    await stopping;
+    await settle();
+
+    const segments = await store.listSegments(noteId!);
+    expect(segments).toHaveLength(1);
+    expect(segments[0]!.blob.size).toBeGreaterThan(0);
+    expect(track.readyState).toBe("ended");
+  });
+});
