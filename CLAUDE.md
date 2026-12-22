@@ -28,7 +28,11 @@ résumés IA, diarisation, traduction, app native. Les notes restent local-first
 ## Contraintes non négociables
 1. Lire la skill `audio-web` avant tout code audio et l'appliquer.
 2. Aucun secret côté client ni dans le repo. Clés API en variables d'environnement Vercel.
-3. L'audio ne transite jamais par une route API (limite de body ~4,5 Mo) : Blob direct.
+3. **Sur Vercel uniquement** : l'audio ne transite jamais par une route API
+   (limite de body ~4,5 Mo), d'où l'upload client direct vers Blob. Cette
+   contrainte vient de la plateforme, pas de l'architecture : sur le serveur
+   propre (`AUDIO_STORAGE=local`), le client envoie à `PUT /api/audio/...` et
+   tout le mécanisme de jeton disparaît.
 4. Enregistrement segmenté (~5 min), persisté en IndexedDB avant upload, queue avec
    retry : zéro perte sur refresh ou coupure réseau.
 5. RGPD : supprimer une note supprime audio + texte ; purge auto des audios > 7 jours ;

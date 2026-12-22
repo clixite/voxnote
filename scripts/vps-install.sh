@@ -140,7 +140,9 @@ Description=VoxNote — purge des audios de plus de 7 jours
 [Service]
 Type=oneshot
 User=$APP_USER
-ExecStart=/usr/bin/find $DATA_DIR/audio -type f -mtime +7 -delete
+# -mtime +7 ne supprimerait qu'a partir de 8 jours pleins ; -mmin colle a la
+# duree annoncee de 7 jours, celle qui figure sur la page de confidentialite.
+ExecStart=/usr/bin/find $DATA_DIR/audio -type f -mmin +10080 -delete
 EOF
 cat > /etc/systemd/system/voxnote-purge.timer <<EOF
 [Unit]
@@ -180,6 +182,13 @@ $(cat "$SSH_DIR/id_ed25519.pub")
      Websockets Support : activé
    Onglet SSL → Request a new SSL Certificate + Force SSL
    (sans HTTPS, le navigateur refuse l'accès au microphone)
+
+   ATTENTION, deux points a verifier dans Nginx Proxy Manager :
+   - S'il tourne dans Docker, « 127.0.0.1 » designe le conteneur, pas le VPS.
+     Utilise alors l'IP du serveur sur le reseau Docker (souvent 172.17.0.1)
+     ou host.docker.internal. Sinon le proxy ne joindra jamais l'application.
+   - Sa limite de taille de requete doit accepter 25 Mo, sinon les segments
+     audio seront refuses. Dans Advanced : client_max_body_size 26m;
 
 4. Lance le premier déploiement :
    sudo bash $APP_DIR/scripts/vps-deploy.sh
