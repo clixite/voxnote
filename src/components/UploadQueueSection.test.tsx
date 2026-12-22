@@ -1,10 +1,39 @@
-import { render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createMemoryNoteStore } from "@/lib/store/memory";
 import type { QueueSegmentContext } from "@/lib/upload/queue";
+import type { NoteStore } from "@/types/notes";
 
-import UploadQueueSection from "./UploadQueueSection";
+import UploadQueueSection, {
+  UploadQueueProvider,
+  type UploadQueueOptionsProps,
+} from "./UploadQueueSection";
+
+const navigation = vi.hoisted(() => ({ pathname: "/" }));
+vi.mock("next/navigation", () => ({ usePathname: () => navigation.pathname }));
+
+function section(store: NoteStore, queue: UploadQueueOptionsProps, children: React.ReactNode) {
+  return (
+    <UploadQueueProvider store={store} isOnline={() => true} {...queue}>
+      {children}
+    </UploadQueueProvider>
+  );
+}
+
+async function seedPendingNote(store: NoteStore) {
+  const note = await store.createNote({ lang: "fr" });
+  await store.updateNote(note.id, { status: "processing" });
+  await store.appendSegment({
+    noteId: note.id,
+    seq: 0,
+    blob: new Blob(["audio"]),
+    mimeType: "audio/webm",
+    durationMs: 1000,
+  });
+  return note;
+}
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -41,15 +70,12 @@ describe("UploadQueueSection", () => {
     const { uploadSegment, transcribeSegment } = fakeTransport();
 
     render(
+      section(store, { uploadSegment, transcribeSegment },
       <UploadQueueSection
-        store={store}
         noteId={note.id}
         segmentCount={1}
         onAnnounce={vi.fn()}
-        uploadSegment={uploadSegment}
-        transcribeSegment={transcribeSegment}
-        isOnline={() => true}
-      />,
+      />),
     );
 
     await waitFor(() => expect(screen.getByTestId("upload-progress")).toHaveTextContent("1 / 1"));
@@ -70,15 +96,12 @@ describe("UploadQueueSection", () => {
     const onAnnounce = vi.fn();
 
     render(
+      section(store, { uploadSegment, transcribeSegment },
       <UploadQueueSection
-        store={store}
         noteId={note.id}
         segmentCount={1}
         onAnnounce={onAnnounce}
-        uploadSegment={uploadSegment}
-        transcribeSegment={transcribeSegment}
-        isOnline={() => true}
-      />,
+      />),
     );
 
     await waitFor(() => expect(onAnnounce).toHaveBeenCalledWith("Transcription terminée."));
@@ -91,15 +114,12 @@ describe("UploadQueueSection", () => {
     const { uploadSegment, transcribeSegment } = fakeTransport();
 
     const { rerender } = render(
+      section(store, { uploadSegment, transcribeSegment },
       <UploadQueueSection
-        store={store}
         noteId={note.id}
         segmentCount={0}
         onAnnounce={vi.fn()}
-        uploadSegment={uploadSegment}
-        transcribeSegment={transcribeSegment}
-        isOnline={() => true}
-      />,
+      />),
     );
 
     await store.appendSegment({
@@ -110,17 +130,80 @@ describe("UploadQueueSection", () => {
       durationMs: 1000,
     });
     rerender(
+      section(store, { uploadSegment, transcribeSegment },
       <UploadQueueSection
-        store={store}
         noteId={note.id}
         segmentCount={1}
         onAnnounce={vi.fn()}
-        uploadSegment={uploadSegment}
-        transcribeSegment={transcribeSegment}
-        isOnline={() => true}
-      />,
+      />),
     );
 
     await waitFor(() => expect(uploadSegment).toHaveBeenCalled());
+  });
+});
+
+describe("UploadQueueProvider", () => {
+  afterEach(() => {
+    navigation.pathname = "/";
+    window.localStorage.clear();
+  });
+
+  function otherTabRecords(noteId: string) {
+    window.localStorage.setItem(
+      "voxnote:active-recording",
+      JSON.stringify({ noteId, tabId: "un-autre-onglet", updatedAt: Date.now() }),
+    );
+    window.dispatchEvent(new StorageEvent("storage"));
+  }
+
+  it.each(["/notes", "/note/abc"])("fait tourner la file sur %s, sans écran d'enregistrement", async (path) => {
+    navigation.pathname = path;
+    const store = createMemoryNoteStore();
+    const note = await seedPendingNote(store);
+
+    render(section(store, fakeTransport(), <p>page</p>));
+
+    await waitFor(async () => expect((await store.getNote(note.id))?.status).toBe("done"));
+  });
+
+  it.each(["/login", "/confidentialite"])("ne lit rien et n'envoie rien sur %s", async (path) => {
+    navigation.pathname = path;
+    const store = createMemoryNoteStore();
+    await seedPendingNote(store);
+    const listNotes = vi.spyOn(store, "listNotes");
+    const transport = fakeTransport();
+
+    render(section(store, transport, <p>page</p>));
+    await act(() => delay(30));
+
+    expect(listNotes).not.toHaveBeenCalled();
+    expect(transport.uploadSegment).not.toHaveBeenCalled();
+  });
+
+  it("ne touche pas au stockage pendant le rendu serveur", async () => {
+    const store = createMemoryNoteStore();
+    const listNotes = vi.spyOn(store, "listNotes");
+
+    expect(renderToString(section(store, fakeTransport(), <p>page</p>))).toContain("page");
+    expect(listNotes).not.toHaveBeenCalled();
+  });
+
+  it("se suspend quand un autre onglet se met à enregistrer, puis repart", async () => {
+    const store = createMemoryNoteStore();
+    const transport = fakeTransport();
+    render(section(store, transport, <p>page</p>));
+    await act(() => delay(10));
+
+    act(() => otherTabRecords("ailleurs"));
+    const note = await seedPendingNote(store);
+    window.dispatchEvent(new Event("online"));
+    await act(() => delay(30));
+    expect(transport.uploadSegment).not.toHaveBeenCalled();
+
+    act(() => {
+      window.localStorage.clear();
+      window.dispatchEvent(new StorageEvent("storage"));
+    });
+    await waitFor(async () => expect((await store.getNote(note.id))?.status).toBe("done"));
   });
 });

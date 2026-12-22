@@ -1,39 +1,53 @@
 "use client";
 
 /**
- * Isole tout ce qui dépend de `useUploadQueue` dans son propre composant,
- * pour une seule raison : les règles de React interdisent d'appeler un hook
- * conditionnellement, mais rien n'empêche de monter ou démonter
- * conditionnellement le COMPOSANT qui l'appelle. C'est exactement ce dont
- * RecorderScreen a besoin pour B2 — ne jamais faire tourner la file
- * d'upload/transcription tant qu'un autre onglet vivant détient la note
- * affichée (voir OtherTabNotice) : deux files tournant en parallèle sur les
- * mêmes segments en attente double l'upload ET la facturation de
- * transcription. RecorderScreen ne rend ce composant que lorsque c'est sûr ;
- * démonté, son effet d'arrêt (`queue.stop()`, dans useUploadQueue) coupe la
- * file pour de bon, pas seulement l'affichage.
+ * Tout ce qui dépend de `useUploadQueue`.
  *
- * Reçoit `segmentCount` et `onAnnounce` en props plutôt que de dupliquer cet
- * état : RecorderScreen garde la seule source de vérité pour le compteur de
- * segments et la région aria-live partagée par tout l'écran.
+ * `UploadQueueProvider`, monté par le layout racine, fait tourner la file sur
+ * toutes les pages protégées. Il n'en existe qu'UNE par onglet : deux files
+ * partageraient le même `tabId`, donc les mêmes réservations de segment, et
+ * transcriraient (et factureraient) deux fois le même audio.
+ *
+ * La file vit dans `QueueRunner`, monté seulement quand c'est sûr — les règles
+ * de React interdisent un hook conditionnel, pas un composant conditionnel. Il
+ * n'est monté ni sur les pages publiques, ni au rendu serveur, ni tant qu'un
+ * autre onglet vivant enregistre (B2). Démonté, `queue.stop()` coupe la file.
+ *
+ * `UploadQueueSection` ne fait qu'afficher la progression sur l'écran
+ * d'enregistrement.
  */
-import { useEffect, useRef } from "react";
+import { usePathname } from "next/navigation";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
-import { useUploadQueue, type WindowOnlineLike } from "@/hooks/useUploadQueue";
+import { useUploadQueue, type UseUploadQueueResult, type WindowOnlineLike } from "@/hooks/useUploadQueue";
+import { createIndexedDbNoteStore } from "@/lib/store/indexeddb";
 import type { TranscribeSegmentFn, UploadSegmentFn } from "@/lib/upload/queue";
 import type { NoteStore } from "@/types/notes";
 
+import {
+  HEARTBEAT_INTERVAL_MS,
+  isMarkerStale,
+  isOwnMarker,
+  readActiveRecordingMarker,
+} from "./activeRecordingMarker";
+import { finalizeNote } from "./finalizeNote";
 import OfflineQueueBanner from "./OfflineQueueBanner";
 import UploadProgress from "./UploadProgress";
 
-export interface UploadQueueSectionProps {
-  store: NoteStore;
-  /** Note dont la progression est affichée ; `undefined` = rien à suivre pour l'instant. */
-  noteId: string | undefined;
-  /** Nombre de segments déjà fermés, pour réveiller la file à chaque incrément. */
-  segmentCount: number;
-  onAnnounce: (text: string) => void;
-  onRetry?: (segmentId: string) => void;
+/** Mêmes pages publiques que le middleware : aucune file ni lecture de notes. */
+const PUBLIC_PATHS = new Set(["/login", "/confidentialite"]);
+
+/** Injectables pour les tests ; les défauts de production sont ceux de `useUploadQueue`. */
+export interface UploadQueueOptionsProps {
+  store?: NoteStore;
   uploadSegment?: UploadSegmentFn;
   transcribeSegment?: TranscribeSegmentFn;
   concurrency?: number;
@@ -41,26 +55,118 @@ export interface UploadQueueSectionProps {
   windowRef?: WindowOnlineLike;
 }
 
+interface UploadQueueContextValue {
+  /** `undefined` tant que la file ne tourne pas. */
+  queue: UseUploadQueueResult | undefined;
+  setTrackedNoteId: (noteId: string | undefined) => void;
+}
+
+const UploadQueueContext = createContext<UploadQueueContextValue | undefined>(undefined);
+
+export function useSharedUploadQueue(): UploadQueueContextValue | undefined {
+  return useContext(UploadQueueContext);
+}
+
+// `storage` signale les écritures des AUTRES onglets ; l'intervalle détecte un
+// marqueur devenu périmé, ce qu'aucun événement n'annonce.
+function subscribeToMarker(onChange: () => void): () => void {
+  window.addEventListener("storage", onChange);
+  const interval = setInterval(onChange, HEARTBEAT_INTERVAL_MS);
+  return () => {
+    window.removeEventListener("storage", onChange);
+    clearInterval(interval);
+  };
+}
+
+function noOtherTabRecording(): boolean {
+  const marker = readActiveRecordingMarker();
+  return !marker || isOwnMarker(marker) || isMarkerStale(marker);
+}
+
+const notOnServer = () => false;
+
+/**
+ * Rattrape les notes restées ouvertes sans que rien ne puisse plus les clore.
+ * La note du marqueur est laissée à l'écran d'enregistrement, qui propose de la
+ * reprendre ; une note sans segment n'est pas touchée (elle vient peut-être
+ * d'être créée).
+ */
+async function finalizeOrphanedNotes(store: NoteStore): Promise<void> {
+  for (const note of await store.listNotes()) {
+    if (note.status !== "recording" && note.status !== "processing") continue;
+    if (readActiveRecordingMarker()?.noteId === note.id) continue;
+    if ((await store.listSegments(note.id)).length === 0) continue;
+    await finalizeNote(store, note.id);
+  }
+}
+
+interface QueueRunnerProps extends UploadQueueOptionsProps {
+  noteId: string | undefined;
+  onChange: (queue: UseUploadQueueResult | undefined) => void;
+}
+
+function QueueRunner({ noteId, onChange, store: injectedStore, ...options }: QueueRunnerProps) {
+  const [store] = useState<NoteStore>(() => injectedStore ?? createIndexedDbNoteStore());
+  const queue = useUploadQueue({ ...options, store, noteId });
+
+  useEffect(() => {
+    onChange(queue);
+  }, [queue, onChange]);
+  useEffect(() => () => onChange(undefined), [onChange]);
+
+  useEffect(() => {
+    void finalizeOrphanedNotes(store).catch(() => {
+      // Stockage indisponible : nouvel essai au prochain chargement.
+    });
+  }, [store]);
+
+  return null;
+}
+
+export function UploadQueueProvider({
+  children,
+  ...options
+}: UploadQueueOptionsProps & { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const unlocked = useSyncExternalStore(subscribeToMarker, noOtherTabRecording, notOnServer);
+  const [queue, setQueue] = useState<UseUploadQueueResult | undefined>(undefined);
+  const [trackedNoteId, setTrackedNoteId] = useState<string | undefined>(undefined);
+  const running = unlocked && !PUBLIC_PATHS.has(pathname);
+
+  const value = useMemo(
+    () => ({ queue: running ? queue : undefined, setTrackedNoteId }),
+    [running, queue],
+  );
+
+  return (
+    <UploadQueueContext value={value}>
+      {running && <QueueRunner {...options} noteId={trackedNoteId} onChange={setQueue} />}
+      {children}
+    </UploadQueueContext>
+  );
+}
+
+export interface UploadQueueSectionProps {
+  /** Note dont la progression est affichée ; `undefined` = rien à suivre pour l'instant. */
+  noteId: string | undefined;
+  /** Nombre de segments déjà fermés, pour réveiller la file à chaque incrément. */
+  segmentCount: number;
+  onAnnounce: (text: string) => void;
+}
+
 export default function UploadQueueSection({
-  store,
   noteId,
   segmentCount,
   onAnnounce,
-  uploadSegment,
-  transcribeSegment,
-  concurrency,
-  isOnline,
-  windowRef,
 }: UploadQueueSectionProps) {
-  const uploadQueue = useUploadQueue({
-    store,
-    noteId,
-    uploadSegment,
-    transcribeSegment,
-    concurrency,
-    isOnline,
-    windowRef,
-  });
+  const shared = useSharedUploadQueue();
+  const uploadQueue = shared?.queue;
+  const setTrackedNoteId = shared?.setTrackedNoteId;
+
+  useEffect(() => {
+    setTrackedNoteId?.(noteId);
+    return () => setTrackedNoteId?.(undefined);
+  }, [noteId, setTrackedNoteId]);
 
   // Réveille la file dès qu'un nouveau segment vient d'être écrit dans le
   // NoteStore, sans attendre son prochain passage périodique.
@@ -68,7 +174,7 @@ export default function UploadQueueSection({
   useEffect(() => {
     const previous = previousSegmentCountRef.current;
     previousSegmentCountRef.current = segmentCount;
-    if (segmentCount > previous) uploadQueue.notifyNewSegments();
+    if (segmentCount > previous) uploadQueue?.notifyNewSegments();
   }, [segmentCount, uploadQueue]);
 
   // Annoncé seulement aux changements significatifs, jamais à chaque segment
@@ -79,24 +185,28 @@ export default function UploadQueueSection({
   // local que la règle `set-state-in-effect` pourrait tracer, donc rien à
   // désactiver ici (contrairement à RecorderScreen, qui appelle `setAnnouncement`
   // directement).
-  const previousStatusRef = useRef(uploadQueue.globalStatus);
+  const globalStatus = uploadQueue?.globalStatus;
+  const previousStatusRef = useRef(globalStatus);
   useEffect(() => {
     const previous = previousStatusRef.current;
-    previousStatusRef.current = uploadQueue.globalStatus;
-    if (previous === uploadQueue.globalStatus) return;
+    previousStatusRef.current = globalStatus;
+    // Une file absente (pas encore montée, ou suspendue) n'est pas une fin.
+    if (!globalStatus || previous === globalStatus) return;
 
-    if (uploadQueue.globalStatus === "offline") {
+    if (globalStatus === "offline") {
       onAnnounce(
         "Connexion perdue. Rien n'est perdu : l'envoi reprendra automatiquement au retour du réseau.",
       );
     } else if (previous === "offline") {
       onAnnounce("Connexion retrouvée : l'envoi reprend.");
-    } else if (uploadQueue.globalStatus === "idle" && previous === "syncing") {
+    } else if (globalStatus === "idle" && previous === "syncing") {
       onAnnounce("Transcription terminée.");
-    } else if (uploadQueue.globalStatus === "error") {
+    } else if (globalStatus === "error") {
       onAnnounce("Certains passages n'ont pas pu être envoyés. Vérifie les erreurs affichées ci-dessous.");
     }
-  }, [uploadQueue.globalStatus, onAnnounce]);
+  }, [globalStatus, onAnnounce]);
+
+  if (!uploadQueue) return null;
 
   return (
     <>

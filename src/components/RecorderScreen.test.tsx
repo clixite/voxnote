@@ -7,6 +7,7 @@ import {
   createFakeNoteStore,
   FakeMediaRecorder,
 } from "@/lib/recorder/test-utils";
+import type { NoteStatus, NoteStore } from "@/types/notes";
 
 import {
   clearActiveRecordingMarker,
@@ -15,7 +16,8 @@ import {
   STALE_THRESHOLD_MS,
   writeActiveRecordingMarker,
 } from "./activeRecordingMarker";
-import RecorderScreen from "./RecorderScreen";
+import RecorderScreen, { type RecorderScreenProps } from "./RecorderScreen";
+import { UploadQueueProvider, type UploadQueueOptionsProps } from "./UploadQueueSection";
 
 const ACTIVE_RECORDING_KEY = "voxnote:active-recording";
 
@@ -57,6 +59,275 @@ function fakeMediaRecorderFactory() {
   return (stream: MediaStream, options: MediaRecorderOptions) =>
     new FakeMediaRecorder(stream, options) as unknown as MediaRecorder;
 }
+
+/** L'écran sous la file partagée, comme sous le layout racine. */
+function renderScreen(
+  store: NoteStore,
+  props: Partial<RecorderScreenProps> = {},
+  queue: UploadQueueOptionsProps = {},
+) {
+  const tree = (showScreen: boolean) => (
+    <UploadQueueProvider
+      store={store}
+      uploadSegment={async () => "https://blob.example/x"}
+      transcribeSegment={async () => ({ text: "bonjour", provider: "groq" })}
+      isOnline={() => true}
+      {...queue}
+    >
+      {showScreen && (
+        <RecorderScreen
+          store={store}
+          wakeLock={createWorkingWakeLock()}
+          documentRef={fakeDocument}
+          {...props}
+        />
+      )}
+    </UploadQueueProvider>
+  );
+  const view = render(tree(true));
+  return { leaveScreen: () => view.rerender(tree(false)) };
+}
+
+/** Une note d'un segment ; `transcribed` la laisse entièrement transcrite. */
+async function seedNote(store: NoteStore, status: NoteStatus, transcribed = false) {
+  const note = await store.createNote({ lang: "fr" });
+  await store.updateNote(note.id, { status });
+  const segment = await store.appendSegment({
+    noteId: note.id,
+    seq: 0,
+    blob: new Blob(["x"]),
+    mimeType: "audio/webm",
+    durationMs: 1000,
+  });
+  if (transcribed) {
+    await store.putTranscript({
+      noteId: note.id,
+      seq: 0,
+      text: "bonjour",
+      provider: "groq",
+      createdAt: Date.now(),
+    });
+    await store.updateSegment(segment.id, { status: "done" });
+  }
+  return note;
+}
+
+/** Props d'un écran capable d'enregistrer avec les doubles. */
+function recordingProps(overrides: Partial<RecorderScreenProps> = {}) {
+  return {
+    getUserMedia: async () => createFakeMediaStream(),
+    isTypeSupported: (t: string) => FakeMediaRecorder.isTypeSupported(t),
+    createMediaRecorder: fakeMediaRecorderFactory(),
+    ...overrides,
+  };
+}
+
+async function tap(name: RegExp) {
+  await act(async () => {
+    screen.getByRole("button", { name }).click();
+  });
+}
+
+describe("RecorderScreen — aucune note ne reste muette", () => {
+  afterEach(() => {
+    window.localStorage.clear();
+    vi.useRealTimers();
+  });
+
+  async function onlyNote(store: NoteStore) {
+    const [note] = await store.listNotes();
+    return note!;
+  }
+
+  it("« Terminer » assemble le texte d'une note déjà entièrement transcrite", async () => {
+    const store = createFakeNoteStore();
+    const note = await seedNote(store, "recording", true);
+    writeActiveRecordingMarker(note.id);
+
+    renderScreen(store);
+    await screen.findByRole("button", { name: /terminer cette note/i });
+    await tap(/terminer cette note/i);
+
+    await waitFor(async () =>
+      expect(await store.getNote(note.id)).toMatchObject({ status: "done", text: "bonjour" }),
+    );
+    expect(readActiveRecordingMarker()).toBeUndefined();
+  });
+
+  it("« Terminer » confie à la file une note pas encore transcrite", async () => {
+    const store = createFakeNoteStore();
+    const note = await seedNote(store, "recording");
+    writeActiveRecordingMarker(note.id);
+
+    renderScreen(store);
+    await screen.findByRole("button", { name: /terminer cette note/i });
+    await tap(/terminer cette note/i);
+
+    await waitFor(async () =>
+      expect(await store.getNote(note.id)).toMatchObject({ status: "done", text: "bonjour" }),
+    );
+  });
+
+  it("démarrer un autre enregistrement clôt la note interrompue", async () => {
+    setSupported("audio/webm;codecs=opus");
+    const store = createFakeNoteStore();
+    const note = await seedNote(store, "recording", true);
+    writeActiveRecordingMarker(note.id);
+
+    renderScreen(store, recordingProps());
+    await screen.findByRole("button", { name: /terminer cette note/i });
+    await tap(/^enregistrer$/i);
+
+    await waitFor(async () => expect((await store.getNote(note.id))?.status).toBe("done"));
+    expect(readActiveRecordingMarker()?.noteId).not.toBe(note.id);
+  });
+
+  it("une reprise refusée (micro) laisse le bandeau et la note intacts", async () => {
+    setSupported("audio/webm;codecs=opus");
+    const store = createFakeNoteStore();
+    const note = await seedNote(store, "recording", true);
+    writeActiveRecordingMarker(note.id);
+
+    renderScreen(
+      store,
+      recordingProps({
+        getUserMedia: async () => {
+          throw new DOMException("refusé", "NotAllowedError");
+        },
+      }),
+    );
+    await screen.findByRole("button", { name: /reprendre l'enregistrement/i });
+    await tap(/reprendre l'enregistrement/i);
+
+    expect(await screen.findByRole("button", { name: /terminer cette note/i })).toBeInTheDocument();
+    expect((await store.getNote(note.id))?.status).toBe("recording");
+  });
+
+  it("arrêt depuis la pause, tout déjà transcrit : le texte est assemblé", async () => {
+    setSupported("audio/webm;codecs=opus");
+    const store = createFakeNoteStore();
+
+    renderScreen(store, recordingProps());
+    await tap(/^enregistrer$/i);
+    await tap(/pause/i);
+    await waitFor(async () => {
+      const segments = await store.listSegments((await onlyNote(store)).id);
+      expect(segments.map((s) => s.status)).toEqual(["done"]);
+    });
+    await tap(/arrêter/i);
+
+    await waitFor(async () =>
+      expect(await onlyNote(store)).toMatchObject({ status: "done", text: "bonjour" }),
+    );
+  });
+
+  it("plafond de durée : l'arrêt automatique clôt la note", async () => {
+    setSupported("audio/webm;codecs=opus");
+    const store = createFakeNoteStore();
+
+    renderScreen(store, recordingProps({ maxDurationMs: 30 }));
+    await tap(/^enregistrer$/i);
+
+    await waitFor(async () => expect((await onlyNote(store)).status).toBe("done"));
+  });
+
+  it("erreur d'écriture en cours de session : la note garde son texte", async () => {
+    setSupported("audio/webm;codecs=opus");
+    const store = createFakeNoteStore();
+
+    renderScreen(store, recordingProps());
+    await tap(/^enregistrer$/i);
+    await tap(/pause/i);
+    await tap(/reprendre/i);
+    vi.spyOn(store, "appendSegment").mockRejectedValue(new Error("quota"));
+    await tap(/arrêter/i);
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await waitFor(async () =>
+      expect(await onlyNote(store)).toMatchObject({ status: "done", text: "bonjour" }),
+    );
+  });
+
+  it("erreur d'écriture dès le premier segment : pas de coquille vide", async () => {
+    setSupported("audio/webm;codecs=opus");
+    const store = createFakeNoteStore();
+    vi.spyOn(store, "appendSegment").mockRejectedValue(new Error("quota"));
+
+    renderScreen(store, recordingProps());
+    await tap(/^enregistrer$/i);
+    await tap(/arrêter/i);
+
+    await waitFor(async () => expect(await store.listNotes()).toHaveLength(0));
+  });
+
+  it("échec du démarrage du MediaRecorder : aucune note ne subsiste", async () => {
+    setSupported("audio/webm;codecs=opus");
+    const store = createFakeNoteStore();
+
+    renderScreen(
+      store,
+      recordingProps({
+        createMediaRecorder: () => {
+          throw new Error("matériel");
+        },
+      }),
+    );
+    await tap(/^enregistrer$/i);
+
+    await waitFor(async () => expect(await store.listNotes()).toHaveLength(0));
+  });
+
+  it.each([
+    ["en cours", false],
+    ["en pause", true],
+  ])("quitter l'écran pendant un enregistrement %s : le dernier segment est transcrit", async (_, pause) => {
+    setSupported("audio/webm;codecs=opus");
+    const store = createFakeNoteStore();
+
+    const { leaveScreen } = renderScreen(store, recordingProps());
+    await tap(/^enregistrer$/i);
+    if (pause) await tap(/pause/i);
+    await act(async () => leaveScreen());
+
+    await waitFor(async () =>
+      expect(await onlyNote(store)).toMatchObject({ status: "done", text: "bonjour" }),
+    );
+    // Le marqueur reste : la reprise sera proposée au retour.
+    expect(readActiveRecordingMarker()).toBeDefined();
+  });
+
+  it("rattrape au chargement les notes restées ouvertes sans marqueur", async () => {
+    const store = createFakeNoteStore();
+    const recording = await seedNote(store, "recording", true);
+    const processing = await seedNote(store, "processing", true);
+    const empty = await store.createNote({ lang: "fr" });
+
+    renderScreen(store);
+
+    await waitFor(async () => {
+      expect((await store.getNote(recording.id))?.status).toBe("done");
+      expect((await store.getNote(processing.id))?.status).toBe("done");
+    });
+    expect((await store.getNote(empty.id))?.status).toBe("recording");
+  });
+
+  it("propose la note d'un autre onglet mort sans attendre un rechargement", async () => {
+    vi.useFakeTimers();
+    const store = createFakeNoteStore();
+    const note = await seedNote(store, "recording", true);
+    writeForeignMarker(note.id, 0);
+
+    renderScreen(store);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STALE_THRESHOLD_MS + HEARTBEAT_INTERVAL_MS);
+    });
+
+    expect(screen.getByRole("button", { name: /terminer cette note/i })).toBeInTheDocument();
+  });
+});
 
 describe("RecorderScreen", () => {
   afterEach(() => {
@@ -524,16 +795,7 @@ describe("RecorderScreen", () => {
     const uploadSegment = vi.fn(async () => "https://blob.example/x");
     const transcribeSegment = vi.fn(async () => ({ text: "bonjour", provider: "groq" as const }));
 
-    render(
-      <RecorderScreen
-        store={store}
-        wakeLock={createWorkingWakeLock()}
-        documentRef={fakeDocument}
-        uploadSegment={uploadSegment}
-        transcribeSegment={transcribeSegment}
-        isOnline={() => true}
-      />,
-    );
+    renderScreen(store, {}, { uploadSegment, transcribeSegment });
 
     expect(await screen.findByText(/autre onglet/i)).toBeInTheDocument();
     // Laisse une chance à une éventuelle file mal gardée de démarrer.
@@ -564,16 +826,7 @@ describe("RecorderScreen", () => {
     const uploadSegment = vi.fn(async () => "https://blob.example/x");
     const transcribeSegment = vi.fn(async () => ({ text: "bonjour", provider: "groq" as const }));
 
-    render(
-      <RecorderScreen
-        store={store}
-        wakeLock={createWorkingWakeLock()}
-        documentRef={fakeDocument}
-        uploadSegment={uploadSegment}
-        transcribeSegment={transcribeSegment}
-        isOnline={() => true}
-      />,
-    );
+    renderScreen(store, {}, { uploadSegment, transcribeSegment });
 
     // La détection au montage n'attend que des microtâches (deux lectures
     // du store enchaînées), indépendantes des minuteurs simulés : les
@@ -615,10 +868,20 @@ describe("RecorderScreen", () => {
     });
     // Pas de marqueur actif : arrêt propre, comme après un `stop()` normal.
 
-    render(<RecorderScreen store={store} wakeLock={createWorkingWakeLock()} documentRef={fakeDocument} />);
+    renderScreen(store);
 
     expect(await screen.findByTestId("upload-progress")).toBeInTheDocument();
     expect(screen.queryByText(/non terminé/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/autre onglet/i)).not.toBeInTheDocument();
+  });
+
+  it("ne propose plus de suppression : elle vit dans la liste des notes", async () => {
+    const store = createFakeNoteStore();
+    await seedNote(store, "processing");
+
+    renderScreen(store);
+
+    expect(await screen.findByTestId("upload-progress")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /supprimer/i })).not.toBeInTheDocument();
   });
 });

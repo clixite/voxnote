@@ -4,13 +4,11 @@ import { useEffect, useRef, useState } from "react";
 
 import type { CreateAudioContextFn, GetUserMediaFn } from "@/hooks/useRecorder";
 import { useRecorder } from "@/hooks/useRecorder";
-import type { WindowOnlineLike } from "@/hooks/useUploadQueue";
 import type { DocumentVisibilityLike, WakeLockLike } from "@/hooks/useWakeLock";
 import { useWakeLock } from "@/hooks/useWakeLock";
 import type { CreateMediaRecorderFn } from "@/lib/recorder/engine";
 import type { IsTypeSupportedFn } from "@/lib/recorder/mime-types";
 import { createIndexedDbNoteStore } from "@/lib/store/indexeddb";
-import type { TranscribeSegmentFn, UploadSegmentFn } from "@/lib/upload/queue";
 import type { NoteStore } from "@/types/notes";
 
 import {
@@ -22,6 +20,7 @@ import {
   writeActiveRecordingMarker,
 } from "./activeRecordingMarker";
 import ErrorBanner from "./ErrorBanner";
+import { finalizeNote } from "./finalizeNote";
 import { formatDuration } from "./format";
 import LevelMeter from "./LevelMeter";
 import OtherTabNotice from "./OtherTabNotice";
@@ -29,7 +28,7 @@ import PauseResumeButton from "./PauseResumeButton";
 import RecordButton from "./RecordButton";
 import ResumeNotice, { type ResumeNoticeInfo } from "./ResumeNotice";
 import TimerDisplay from "./TimerDisplay";
-import UploadQueueSection from "./UploadQueueSection";
+import UploadQueueSection, { useSharedUploadQueue } from "./UploadQueueSection";
 import WakeLockBanner from "./WakeLockBanner";
 
 export interface RecorderScreenProps {
@@ -47,12 +46,6 @@ export interface RecorderScreenProps {
   maxDurationMs?: number;
   wakeLock?: WakeLockLike;
   documentRef?: DocumentVisibilityLike;
-  /** Injectables pour les tests, transmis tels quels à `useUploadQueue` (via UploadQueueSection). */
-  uploadSegment?: UploadSegmentFn;
-  transcribeSegment?: TranscribeSegmentFn;
-  uploadConcurrency?: number;
-  isOnline?: () => boolean;
-  windowRef?: WindowOnlineLike;
 }
 
 // Pas de sélecteur de langue dans ce ticket (hors périmètre de l'écran
@@ -61,7 +54,7 @@ const DEFAULT_LANG = "auto" as const;
 
 /**
  * Écran d'enregistrement — assemble useRecorder, useWakeLock, UploadQueueSection
- * et le NoteStore IndexedDB déjà livrés. Ne contient aucune logique
+ * (affichage seul : la file tourne dans le layout) et le NoteStore IndexedDB. Ne contient aucune logique
  * d'enregistrement propre : uniquement de la présentation, du câblage
  * d'état, et la détection d'une note laissée active par une session
  * précédente (voir activeRecordingMarker.ts).
@@ -69,6 +62,7 @@ const DEFAULT_LANG = "auto" as const;
 export default function RecorderScreen(props: RecorderScreenProps) {
   const [fallbackStore] = useState<NoteStore>(() => props.store ?? createIndexedDbNoteStore());
   const store = props.store ?? fallbackStore;
+
   const recorder = useRecorder({
     store,
     getUserMedia: props.getUserMedia,
@@ -87,83 +81,97 @@ export default function RecorderScreen(props: RecorderScreenProps) {
     noteId: string;
     createdAt: number;
   } | null>(null);
-  // `undefined` tant que la vérification initiale (marqueur + store) n'a pas
-  // tranché : la file d'upload ne doit monter qu'une fois cette réponse
-  // connue (voir plus bas), jamais avant — sans quoi elle démarrerait sur
-  // TOUS les segments en attente, y compris ceux d'une note qu'un autre
-  // onglet vivant est en train d'enregistrer, avant même d'avoir eu la
-  // chance de le détecter (B2).
-  const [markerCheckDone, setMarkerCheckDone] = useState(false);
   // Note dont on affiche la progression d'envoi quand cet écran n'est PAS en
   // train d'enregistrer lui-même (voir le signalement QA : après une
   // navigation incidente — reconnexion réseau qui relance un prefetch en
   // attente — `recorder.noteId` d'une note déjà arrêtée redevient
   // `undefined`, sans que rien d'autre ne le remplace).
   const [pendingNoteId, setPendingNoteId] = useState<string | undefined>(undefined);
+  const sharedQueue = useSharedUploadQueue()?.queue;
   const previousStateRef = useRef(recorder.state);
   const previousSegmentCountRef = useRef(recorder.segmentCount);
 
-  // Détection, au montage seulement, d'une note laissée active par une
-  // session précédente (refresh, crash, onglet fermé, ou un AUTRE onglet).
-  // Voir le commentaire en tête d'activeRecordingMarker.ts pour
-  // l'argumentaire complet : le NoteStore seul ne permet pas de distinguer
+  // Quitter l'écran en cours de session (navigation, bouton retour) arrête
+  // l'enregistrement : on attend l'écriture du dernier segment, on clôt la note
+  // et on réveille la file, qui survit à cet écran. Le marqueur reste, pour
+  // proposer la reprise au retour.
+  const mountedRef = useRef(true);
+  const sessionRef = useRef({ recorder, store, queue: sharedQueue });
+  useEffect(() => {
+    sessionRef.current = { recorder, store, queue: sharedQueue };
+  });
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      const { recorder: session, store: sessionStore, queue } = sessionRef.current;
+      const { state, noteId, stop } = session;
+      if (!noteId || (state !== "recording" && state !== "paused")) return;
+      void stop()
+        .catch(() => {})
+        .then(() => finalizeNote(sessionStore, noteId))
+        .then(() => queue?.notifyNewSegments())
+        .catch(() => {});
+    };
+  }, []);
+
+  // Détection d'une note laissée active par une session précédente (refresh,
+  // crash, onglet fermé, ou un AUTRE onglet). Voir le commentaire en tête
+  // d'activeRecordingMarker.ts : le NoteStore seul ne permet pas de distinguer
   // un arrêt propre d'un abandon, donc on s'appuie sur un marqueur
   // posé/rafraîchi/effacé côté client par cet écran lui-même.
-  useEffect(() => {
-    let cancelled = false;
-    async function checkForInterruptedNote() {
-      const marker = readActiveRecordingMarker();
-      if (!marker) return;
-      const [note, segments] = await Promise.all([
-        store.getNote(marker.noteId),
-        store.listSegments(marker.noteId),
-      ]);
-      if (cancelled) return;
-      if (!note) {
-        // Note disparue entre-temps (ex. purge) : plus rien à signaler.
-        clearActiveRecordingMarker();
-        return;
-      }
-      // Priorité absolue à cette garde, AVANT tout traitement destructeur
-      // (voir S3 ci-dessous) : un marqueur frais d'un AUTRE onglet doit
-      // court-circuiter toute action, y compris la suppression de coquille
-      // vide. Sans cette priorité, un onglet qui vient de démarrer un
-      // enregistrement — donc sans le moindre segment fermé pendant ses
-      // cinq premières minutes, la durée d'un cycle — se ferait voir comme
-      // une coquille vide et supprimer par n'importe quel autre onglet
-      // monté entre-temps : perte totale de l'audio en cours, pire que la
-      // collision de `seq` que ce marqueur visait justement à éviter (B4).
-      // Un marqueur périmé (onglet mort) ou posé par CET onglet (refresh du
-      // même onglet, cas nominal) retombe dans les cas normaux ci-dessous.
-      if (!isOwnMarker(marker) && !isMarkerStale(marker)) {
-        setRecordingElsewhere({ noteId: note.id, createdAt: note.createdAt });
-        return;
-      }
-      if (segments.length === 0) {
-        // Crash avant le moindre segment fermé (S3) : il n'y a rien à
-        // reprendre, et un bandeau qui proposerait de récupérer le néant
-        // serait pire que pas de bandeau. On supprime silencieusement
-        // plutôt que de laisser une coquille vide traîner dans le store —
-        // elle apparaîtrait sinon indéfiniment dans la future liste de notes.
-        // Atteint seulement pour un marqueur périmé ou propre à cet onglet :
-        // jamais pour un autre onglet encore vivant (garde ci-dessus).
-        clearActiveRecordingMarker();
-        await store.deleteNote(note.id).catch(() => {});
-        return;
-      }
-      setInterruptedNote({
-        noteId: note.id,
-        createdAt: note.createdAt,
-        segmentCount: segments.length,
-        durationMs: note.durationMs,
-      });
+  async function checkForInterruptedNote() {
+    const marker = readActiveRecordingMarker();
+    if (!marker) return;
+    const [note, segments] = await Promise.all([
+      store.getNote(marker.noteId),
+      store.listSegments(marker.noteId),
+    ]);
+    if (!mountedRef.current) return;
+    if (!note) {
+      // Note disparue entre-temps (ex. purge) : plus rien à signaler.
+      clearActiveRecordingMarker();
+      return;
     }
-    void checkForInterruptedNote().finally(() => {
-      if (!cancelled) setMarkerCheckDone(true);
+    // Priorité absolue à cette garde, AVANT tout traitement destructeur
+    // (voir S3 ci-dessous) : un marqueur frais d'un AUTRE onglet doit
+    // court-circuiter toute action, y compris la suppression de coquille
+    // vide. Sans cette priorité, un onglet qui vient de démarrer un
+    // enregistrement — donc sans le moindre segment fermé pendant ses
+    // cinq premières minutes, la durée d'un cycle — se ferait voir comme
+    // une coquille vide et supprimer par n'importe quel autre onglet
+    // monté entre-temps : perte totale de l'audio en cours, pire que la
+    // collision de `seq` que ce marqueur visait justement à éviter (B4).
+    // Un marqueur périmé (onglet mort) ou posé par CET onglet (refresh du
+    // même onglet, cas nominal) retombe dans les cas normaux ci-dessous.
+    if (!isOwnMarker(marker) && !isMarkerStale(marker)) {
+      setRecordingElsewhere({ noteId: note.id, createdAt: note.createdAt });
+      return;
+    }
+    if (segments.length === 0) {
+      // Crash avant le moindre segment fermé (S3) : il n'y a rien à
+      // reprendre, et un bandeau qui proposerait de récupérer le néant
+      // serait pire que pas de bandeau. On supprime silencieusement
+      // plutôt que de laisser une coquille vide traîner dans le store —
+      // elle apparaîtrait sinon indéfiniment dans la future liste de notes.
+      // Atteint seulement pour un marqueur périmé ou propre à cet onglet :
+      // jamais pour un autre onglet encore vivant (garde ci-dessus).
+      clearActiveRecordingMarker();
+      await store.deleteNote(note.id).catch(() => {});
+      return;
+    }
+    setInterruptedNote({
+      noteId: note.id,
+      createdAt: note.createdAt,
+      segmentCount: segments.length,
+      durationMs: note.durationMs,
     });
-    return () => {
-      cancelled = true;
-    };
+  }
+
+  useEffect(() => {
+    void Promise.resolve()
+      .then(checkForInterruptedNote)
+      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps -- volontairement une seule fois au montage : reprise après rechargement, pas un état à revalider en continu
   }, []);
 
@@ -210,9 +218,15 @@ export default function RecorderScreen(props: RecorderScreenProps) {
         marker.noteId === recordingElsewhere.noteId &&
         !isOwnMarker(marker) &&
         !isMarkerStale(marker);
-      if (!stillOwnedElsewhere) setRecordingElsewhere(null);
+      if (!stillOwnedElsewhere) {
+        setRecordingElsewhere(null);
+        // L'autre onglet est mort sans clore sa note : la proposer ici, sinon
+        // le prochain enregistrement écraserait le marqueur et l'oublierait.
+        if (recorder.state === "idle") void checkForInterruptedNote().catch(() => {});
+      }
     }, HEARTBEAT_INTERVAL_MS);
     return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- relancé quand le signalement change, pas à chaque rendu
   }, [recordingElsewhere]);
 
   // Heartbeat : rafraîchit `updatedAt` pendant toute la durée de la session
@@ -253,16 +267,22 @@ export default function RecorderScreen(props: RecorderScreenProps) {
       setAnnouncement(
         `Enregistrement arrêté. Durée totale : ${formatDuration(recorder.elapsedMs)}, ${recorder.segmentCount} segment${plural ? "s" : ""} sauvegardé${plural ? "s" : ""}.`,
       );
-      // Bascule explicite "recording" -> "processing" : c'est le seul
-      // moment où l'écran d'enregistrement sait que la session est
-      // réellement terminée. La file d'upload (UploadQueueSection) prend le
-      // relais à partir de là pour dériver "done"/"partial"/"error" au fil
-      // des segments — voir le commentaire de tête de lib/upload/noteRollup.ts.
-      if (recorder.noteId) {
-        void store.updateNote(recorder.noteId, { status: "processing" }).catch(() => {});
-      }
+      // Seul moment où l'écran sait que la session est terminée (arrêt
+      // manuel ou plafond de durée).
+      if (recorder.noteId) void finalizeNote(store, recorder.noteId).catch(() => {});
     } else if (recorder.state === "error") {
       void wakeLock.release();
+      // Plus personne n'enregistre cette note, et « Réessayer » en créera une
+      // autre. Le marqueur reste : un rechargement proposera de la reprendre.
+      const marker = readActiveRecordingMarker();
+      const heldElsewhere =
+        marker !== undefined &&
+        marker.noteId === recorder.noteId &&
+        !isOwnMarker(marker) &&
+        !isMarkerStale(marker);
+      if (recorder.noteId && !heldElsewhere) {
+        void finalizeNote(store, recorder.noteId, { discardIfEmpty: true }).catch(() => {});
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- ne doit se déclencher qu'aux transitions de `state`, pas à chaque changement de noteId/elapsedMs/segmentCount qui l'accompagnent déjà
   }, [recorder.state]);
@@ -280,24 +300,44 @@ export default function RecorderScreen(props: RecorderScreenProps) {
     }
   }, [recorder.segmentCount]);
 
+  // Clôt la note interrompue que l'utilisateur abandonne. Le marqueur n'est
+  // effacé qu'en cas de succès, et seulement s'il désigne encore cette note.
+  function closeInterruptedNote(noteId: string) {
+    void finalizeNote(store, noteId)
+      .then(() => {
+        if (readActiveRecordingMarker()?.noteId === noteId) clearActiveRecordingMarker();
+      })
+      .catch(() => {});
+  }
+
   function handleStart() {
-    setInterruptedNote(null);
-    recorder.start(DEFAULT_LANG).catch(() => {
-      // Déjà reflété dans errorMessage/state par le hook ; rien de plus ici.
-    });
+    const abandoned = interruptedNote;
+    recorder
+      .start(DEFAULT_LANG)
+      .then(() => {
+        if (!abandoned) return;
+        // Un nouvel enregistrement écrase le marqueur : sans cette clôture,
+        // l'ancienne note ne serait plus jamais reprise ni terminée.
+        setInterruptedNote(null);
+        closeInterruptedNote(abandoned.noteId);
+      })
+      .catch(() => {
+        // Déjà reflété dans errorMessage/state par le hook ; rien de plus ici.
+      });
   }
 
   // Reprend réellement la note interrompue détectée au montage : le hook
   // relit ses segments existants et poursuit la numérotation, sans rien
   // recréer (voir ResumeNotice). `lang` est ignoré par le hook dès qu'un
   // `noteId` est fourni — "auto" n'est là que comme valeur neutre du
-  // paramètre. Si la note a disparu entre-temps, le hook rejette avec le
-  // code `note-not-found` : on l'affiche comme n'importe quelle autre erreur
-  // (voir ErrorBanner) plutôt que de la traiter spécialement.
-  function handleResumeInterruptedNote(noteId: string) {
+  // paramètre. Si la reprise échoue (micro refusé...), le bandeau revient :
+  // la note n'est ni reprise ni terminée.
+  function handleResumeInterruptedNote(info: ResumeNoticeInfo) {
     setInterruptedNote(null);
-    recorder.start(DEFAULT_LANG, { noteId }).catch(() => {
-      // Déjà reflété dans errorMessage/errorCode par le hook.
+    recorder.start(DEFAULT_LANG, { noteId: info.noteId }).catch(async () => {
+      // Erreur déjà reflétée dans errorMessage/errorCode par le hook.
+      const note = await store.getNote(info.noteId).catch(() => undefined);
+      if (note && mountedRef.current) setInterruptedNote(info);
     });
   }
 
@@ -313,9 +353,9 @@ export default function RecorderScreen(props: RecorderScreenProps) {
     recorder.resume().catch(() => {});
   }
 
-  function handleFinishInterrupted() {
-    clearActiveRecordingMarker();
+  function handleFinishInterrupted(noteId: string) {
     setInterruptedNote(null);
+    closeInterruptedNote(noteId);
   }
 
   const isSessionActive = recorder.state === "recording" || recorder.state === "paused";
@@ -328,16 +368,6 @@ export default function RecorderScreen(props: RecorderScreenProps) {
   // cours si elle existe, sinon la dernière note retrouvée avec des
   // segments en attente (voir l'effet ci-dessus).
   const trackedNoteId = recorder.noteId ?? pendingNoteId;
-  // B2 : ne monte la file d'upload que lorsque la vérification initiale a
-  // tranché ET qu'aucun autre onglet vivant ne détient la note affichée.
-  // Tant que `recordingElsewhere` est vrai, ce composant reste démonté :
-  // c'est ce qui coupe réellement le traitement (pas seulement son
-  // affichage), voir UploadQueueSection. Effet de bord accepté et documenté
-  // au rapport : cela met aussi en pause l'envoi d'éventuelles AUTRES notes
-  // de cet onglet le temps que la situation se résolve, faute de pouvoir
-  // demander à la file de ne traiter qu'un sous-ensemble de notes depuis ce
-  // seul composant (voir UploadQueueSection, hors périmètre de ce ticket).
-  const showUploadQueue = markerCheckDone && !recordingElsewhere;
   return (
     <div className="flex w-full flex-col items-center gap-6 px-6">
       {/* Annonces d'état pour lecteur d'écran : jamais le tick du minuteur. */}
@@ -350,8 +380,8 @@ export default function RecorderScreen(props: RecorderScreenProps) {
       {interruptedNote && (
         <ResumeNotice
           note={interruptedNote}
-          onResume={() => handleResumeInterruptedNote(interruptedNote.noteId)}
-          onFinish={handleFinishInterrupted}
+          onResume={() => handleResumeInterruptedNote(interruptedNote)}
+          onFinish={() => handleFinishInterrupted(interruptedNote.noteId)}
         />
       )}
 
@@ -381,17 +411,11 @@ export default function RecorderScreen(props: RecorderScreenProps) {
         </p>
       )}
 
-      {showUploadQueue && (
+      {!recordingElsewhere && (
         <UploadQueueSection
-          store={store}
           noteId={trackedNoteId}
           segmentCount={recorder.segmentCount}
           onAnnounce={setAnnouncement}
-          uploadSegment={props.uploadSegment}
-          transcribeSegment={props.transcribeSegment}
-          concurrency={props.uploadConcurrency}
-          isOnline={props.isOnline}
-          windowRef={props.windowRef}
         />
       )}
     </div>

@@ -1,4 +1,6 @@
 import type { Metadata, Viewport } from "next";
+import { UploadQueueProvider } from "@/components/UploadQueueSection";
+
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -25,7 +27,7 @@ export default function RootLayout({
   return (
     <html lang="fr" className="h-full">
       <body className="flex min-h-full flex-col bg-slate-950 text-slate-50 antialiased">
-        {children}
+        <UploadQueueProvider>{children}</UploadQueueProvider>
       </body>
     </html>
   );
