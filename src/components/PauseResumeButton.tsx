@@ -21,7 +21,7 @@ export default function PauseResumeButton({ state, onPause, onResume }: PauseRes
     <button
       type="button"
       onClick={isPaused ? onResume : onPause}
-      className="flex h-14 min-h-14 min-w-14 items-center justify-center rounded-full border border-slate-600 bg-slate-900 px-6 text-base font-medium text-slate-100 transition hover:bg-slate-800"
+      className={`btn min-h-tap-lg text-body min-w-64 self-center ${isPaused ? "btn-primary" : "btn-secondary"}`}
     >
       {label}
     </button>

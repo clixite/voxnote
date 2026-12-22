@@ -54,8 +54,13 @@ export default function TimerDisplay({ elapsedMs, state }: TimerDisplayProps) {
 
   const displayMs = baseline + (isRunning ? ticks * TICK_MS : 0);
 
+  // Taille hors échelle, volontairement : le compteur doit se lire à bout de bras.
   return (
-    <p className="font-mono text-5xl font-semibold tabular-nums tracking-tight text-slate-50">
+    <p
+      className={`text-center font-mono text-[4.5rem] leading-none font-semibold tracking-tight tabular-nums ${
+        isRunning ? "text-ink" : "text-ink-muted"
+      }`}
+    >
       {formatDuration(displayMs)}
     </p>
   );

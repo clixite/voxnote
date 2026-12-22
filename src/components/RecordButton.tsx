@@ -18,25 +18,32 @@ const ACTIVE_STATES: ReadonlySet<RecorderState> = new Set(["recording", "paused"
  * pause/reprise, visuellement secondaire, qui gère l'autre aller-retour).
  * Le nom accessible change avec l'état : `getByRole("button", { name: /enregistrer/i })`
  * ne matche qu'à l'arrêt, `/arrêter/i` pendant l'enregistrement ou la pause.
+ *
+ * Les trois états diffèrent par la forme autant que par la couleur : disque
+ * plein et micro (prêt), anneau épais et carré (en cours), contour pointillé
+ * et carré (pause).
  */
 export default function RecordButton({ state, disabled, onStart, onStop }: RecordButtonProps) {
   const isActive = ACTIVE_STATES.has(state);
   const label = isActive ? "Arrêter l'enregistrement" : "Enregistrer";
+  const disc =
+    state === "recording"
+      ? "border-rec bg-surface text-rec ring-8 ring-rec/30"
+      : state === "paused"
+        ? "border-dashed border-control bg-surface text-ink"
+        : "border-transparent bg-rec text-on-rec shadow-lg";
 
   return (
     <button
       type="button"
       onClick={isActive ? onStop : onStart}
       disabled={disabled}
-      className={
-        "flex h-40 w-40 min-h-14 min-w-14 flex-col items-center justify-center gap-2 rounded-full shadow-inner ring-1 transition disabled:cursor-not-allowed disabled:opacity-60 sm:h-48 sm:w-48 " +
-        (isActive
-          ? "bg-red-600 text-white ring-red-400"
-          : "bg-slate-50 text-slate-950 ring-slate-300")
-      }
+      className="rounded-card flex w-full cursor-pointer flex-col items-center gap-3 pt-2 transition-[transform,opacity] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100"
     >
-      {isActive ? <StopIcon className="h-12 w-12" /> : <MicIcon className="h-12 w-12" />}
-      <span className="text-lg font-medium">{label}</span>
+      <span className={`flex size-24 items-center justify-center rounded-full border-4 ${disc}`}>
+        {isActive ? <StopIcon className="size-12" /> : <MicIcon className="size-12" />}
+      </span>
+      <span className="text-body text-ink font-semibold">{label}</span>
     </button>
   );
 }

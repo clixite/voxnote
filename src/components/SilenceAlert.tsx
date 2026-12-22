@@ -32,7 +32,7 @@ export default function SilenceAlert({ silentInputs, mixed }: SilenceAlertProps)
   if (silentInputs.length === 0) return null;
   const [title, help] = message(silentInputs, mixed);
   return (
-    <div role="alert" className="notice tone-warn w-full max-w-sm gap-1">
+    <div role="alert" className="notice tone-warn gap-1">
       <p className="font-semibold">{title}</p>
       <p>{help}</p>
     </div>

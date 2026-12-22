@@ -3,32 +3,34 @@ import LogoutButton from "@/components/LogoutButton";
 import NotesLink from "@/components/notes/NotesLink";
 import RecorderScreen from "@/components/RecorderScreen";
 
+import { themedViewport } from "./themedViewport";
+
+export const viewport = themedViewport;
+
 export default function HomePage() {
   return (
-    <div className="flex min-h-full flex-1 flex-col">
-      <header className="px-6 pt-10 text-center">
-        <h1 className="text-2xl font-semibold tracking-tight">VoxNote</h1>
-        <p className="mt-2 text-sm text-slate-400">
-          Enregistre une note vocale, obtiens le texte, copie-le ou
-          partage-le.
-        </p>
+    <main data-themed className="screen min-h-dvh">
+      <header className="flex items-center justify-between gap-4">
+        <h1 className="text-title font-semibold tracking-tight">VoxNote</h1>
         <NotesLink />
       </header>
 
-      <main className="flex flex-1 flex-col items-center justify-center gap-6 py-8">
-        <RecorderScreen />
-      </main>
-
-      <footer className="flex items-center justify-center gap-4 px-6 pb-8 text-center text-xs text-slate-500">
-        <Link
-          href="/confidentialite"
-          className="underline decoration-slate-600 underline-offset-2 hover:text-slate-300"
-        >
-          Confidentialité
-        </Link>
-        <span aria-hidden="true">·</span>
-        <LogoutButton />
-      </footer>
-    </div>
+      <RecorderScreen
+        intro={
+          <p className="text-meta text-ink-muted">
+            Enregistre une note vocale, obtiens le texte, copie-le ou partage-le.
+          </p>
+        }
+        footer={
+          <footer className="text-meta text-ink-muted flex items-center justify-center gap-2">
+            <Link href="/confidentialite" className="min-h-tap link inline-flex items-center px-2">
+              Confidentialité
+            </Link>
+            <span aria-hidden="true">·</span>
+            <LogoutButton />
+          </footer>
+        }
+      />
+    </main>
   );
 }

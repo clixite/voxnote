@@ -63,6 +63,9 @@ const UI_PAIRS = [
   ["control", "canvas"],
   ["control", "surface"],
   ["accent-text", "canvas"],
+  // Disque, anneau et pastille d'enregistrement.
+  ["rec", "canvas"],
+  ["rec", "surface"],
 ];
 
 describe.each(Object.entries(themes))("contrastes du thème %s", (_name, tokens) => {

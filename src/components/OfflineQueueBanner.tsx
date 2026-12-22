@@ -16,7 +16,7 @@ export default function OfflineQueueBanner({ show }: OfflineQueueBannerProps) {
   return (
     <div
       role="status"
-      className="flex items-start gap-2 rounded-lg border border-amber-500/60 bg-amber-500/10 px-4 py-3 text-sm text-amber-200"
+      className="notice tone-info flex-row items-start"
     >
       <span aria-hidden="true" className="mt-0.5 text-base leading-none">
         ⚠

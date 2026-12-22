@@ -25,7 +25,7 @@ export default function NotesLink() {
         const recordingHere = marker && isOwnMarker(marker) && !isMarkerStale(marker);
         if (recordingHere && !window.confirm(LEAVE_WARNING)) event.preventDefault();
       }}
-      className="btn btn-secondary mt-4"
+      className="btn btn-secondary"
     >
       Mes notes
     </Link>

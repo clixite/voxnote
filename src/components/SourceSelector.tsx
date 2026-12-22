@@ -21,38 +21,50 @@ export interface SourceSelectorProps {
   onChange: (source: RecordingSource) => void;
 }
 
-/** Choix de la source avant de démarrer, en boutons radio natifs (clavier et lecteur d'écran). */
+/**
+ * Choix de la source avant de démarrer, en boutons radio natifs (clavier et
+ * lecteur d'écran). Une seule rangée compacte : on l'oublie pour une note au
+ * micro, et les trois choix restent visibles pour une réunion. Seule la
+ * description du choix courant s'affiche ; les autres restent lisibles par le
+ * lecteur d'écran.
+ */
 export default function SourceSelector({ sources, value, disabled, onChange }: SourceSelectorProps) {
   return (
-    <fieldset disabled={disabled} className="flex w-full max-w-sm flex-col gap-2">
-      <legend className="mb-2 text-sm font-semibold text-slate-200">Que veux-tu enregistrer ?</legend>
-      {sources.map((source) => (
-        <label
-          key={source}
-          className="flex min-h-14 cursor-pointer items-center gap-3 rounded-xl border border-slate-700 px-4 py-2 has-[:checked]:border-sky-400 has-[:checked]:bg-sky-500/10"
-        >
-          <input
-            type="radio"
-            name="recording-source"
-            value={source}
-            checked={value === source}
-            onChange={() => onChange(source)}
-            aria-describedby={`source-${source}-description`}
-            aria-labelledby={`source-${source}-label`}
-            className="size-5 accent-sky-400"
-          />
-          <span className="flex flex-col">
-            <span id={`source-${source}-label`} className="text-base font-medium text-slate-50">
+    <fieldset disabled={disabled} className="flex min-w-0 flex-col gap-2 disabled:opacity-60">
+      <legend className="text-meta text-ink mb-2 font-semibold">Que veux-tu enregistrer ?</legend>
+      <div className="grid grid-cols-3 gap-2">
+        {sources.map((source) => (
+          <label
+            key={source}
+            className="rounded-field border-control bg-surface has-[:checked]:border-accent has-[:checked]:bg-accent-soft has-[:checked]:ring-accent has-[:focus-visible]:outline-accent-text flex min-h-20 cursor-pointer flex-col items-center justify-center gap-2 border px-1 py-2 text-center has-[:checked]:ring-2 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2"
+          >
+            <input
+              type="radio"
+              name="recording-source"
+              value={source}
+              checked={value === source}
+              onChange={() => onChange(source)}
+              aria-describedby={`source-${source}-description`}
+              aria-labelledby={`source-${source}-label`}
+              className="accent-accent size-5"
+            />
+            <span id={`source-${source}-label`} className="text-meta text-ink font-semibold">
               {SOURCE_LABELS[source]}
             </span>
-            <span id={`source-${source}-description`} className="text-sm text-slate-300">
-              {DESCRIPTIONS[source]}
-            </span>
-          </span>
-        </label>
+          </label>
+        ))}
+      </div>
+      {sources.map((source) => (
+        <p
+          key={source}
+          id={`source-${source}-description`}
+          className={source === value ? "text-meta text-ink-muted" : "sr-only"}
+        >
+          {DESCRIPTIONS[source]}
+        </p>
       ))}
       {value !== "mic" && (
-        <p className="text-sm text-amber-200">
+        <p className="notice tone-info block">
           Dans la fenêtre qui va s&apos;ouvrir, choisis un onglet ou tout l&apos;écran, puis{" "}
           <strong>coche « Partager aussi l&apos;audio »</strong>.
           {value === "both" && " Mets un casque pour éviter l'écho."}

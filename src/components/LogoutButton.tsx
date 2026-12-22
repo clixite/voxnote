@@ -24,7 +24,7 @@ export default function LogoutButton() {
       type="button"
       onClick={handleClick}
       disabled={isSubmitting}
-      className="text-xs text-slate-500 underline decoration-slate-700 underline-offset-2 hover:text-slate-300 disabled:cursor-not-allowed disabled:opacity-60"
+      className="min-h-tap text-meta text-ink-muted hover:text-ink cursor-pointer px-2 underline underline-offset-4 disabled:cursor-not-allowed disabled:opacity-60"
     >
       Se déconnecter
     </button>

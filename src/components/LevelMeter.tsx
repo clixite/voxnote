@@ -22,7 +22,7 @@ export default function LevelMeter({ level }: LevelMeterProps) {
   const filledCount = Math.round(clamped * BAR_COUNT);
 
   return (
-    <div aria-hidden="true" className="flex h-10 items-end gap-1">
+    <div aria-hidden="true" className="flex h-6 items-end gap-1">
       {Array.from({ length: BAR_COUNT }, (_, index) => {
         const isFilled = index < filledCount;
         return (
@@ -30,8 +30,8 @@ export default function LevelMeter({ level }: LevelMeterProps) {
             key={index}
             data-filled={isFilled}
             className={
-              "w-2 rounded-sm border transition-all " +
-              (isFilled ? "border-sky-300 bg-sky-400" : "border-slate-600 bg-transparent")
+              "w-2.5 rounded-sm border transition-all " +
+              (isFilled ? "border-ink bg-ink" : "border-control bg-transparent")
             }
             style={{ height: `${((index + 1) / BAR_COUNT) * 100}%` }}
           />

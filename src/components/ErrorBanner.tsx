@@ -43,18 +43,18 @@ export default function ErrorBanner({ message, code, onRetry }: ErrorBannerProps
   return (
     <div
       role="alert"
-      className="flex flex-col gap-3 rounded-lg border border-red-500/60 bg-red-500/10 px-4 py-3 text-sm text-red-200"
+      className="notice tone-danger gap-3"
     >
       <p>
         <span className="font-semibold">Erreur : </span>
         {message}
       </p>
-      {advice && <p className="text-red-300/90">{advice}</p>}
+      {advice && <p>{advice}</p>}
       {onRetry && (
         <button
           type="button"
           onClick={onRetry}
-          className="min-h-14 self-start rounded-full border border-red-400 px-4 py-2 text-sm font-medium text-red-100 hover:bg-red-500/20"
+          className="btn btn-secondary min-h-tap-lg self-start"
         >
           Réessayer
         </button>

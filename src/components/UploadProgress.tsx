@@ -17,11 +17,11 @@ const STATUS_LABEL: Record<QueueGlobalStatus, string> = {
   error: "En erreur",
 };
 
-const STATUS_BADGE_CLASSES: Record<QueueGlobalStatus, string> = {
-  idle: "border-emerald-500/60 bg-emerald-500/10 text-emerald-200",
-  syncing: "border-sky-500/60 bg-sky-500/10 text-sky-200",
-  offline: "border-amber-500/60 bg-amber-500/10 text-amber-200",
-  error: "border-red-500/60 bg-red-500/10 text-red-200",
+const STATUS_TONE: Record<QueueGlobalStatus, string> = {
+  idle: "tone-ok",
+  syncing: "tone-info",
+  offline: "tone-warn",
+  error: "tone-danger",
 };
 
 /**
@@ -37,29 +37,22 @@ export default function UploadProgress({ progress, globalStatus, onRetry }: Uplo
   if (!progress || progress.total === 0) return null;
 
   return (
-    <div
-      data-testid="upload-progress"
-      className="flex w-full flex-col gap-3 rounded-lg border border-slate-700 bg-slate-800/40 px-4 py-3 text-sm text-slate-300"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="font-medium text-slate-200">Envoi et transcription</span>
-        <span
-          className={`rounded-full border px-3 py-1 text-xs font-medium ${STATUS_BADGE_CLASSES[globalStatus]}`}
-        >
-          {STATUS_LABEL[globalStatus]}
-        </span>
+    <div data-testid="upload-progress" className="card text-meta text-ink-muted flex flex-col gap-2 px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-ink font-semibold">Envoi et transcription</span>
+        <span className={`badge ${STATUS_TONE[globalStatus]}`}>{STATUS_LABEL[globalStatus]}</span>
       </div>
 
-      <dl className="grid grid-cols-2 gap-2 text-xs text-slate-400">
-        <div>
+      <dl className="flex flex-wrap gap-x-6 gap-y-1">
+        <div className="flex gap-2">
           <dt>Envoyés</dt>
-          <dd className="text-base text-slate-200">
+          <dd className="text-ink tabular-nums">
             {progress.uploadedCount} / {progress.total}
           </dd>
         </div>
-        <div>
+        <div className="flex gap-2">
           <dt>Transcrits</dt>
-          <dd className="text-base text-slate-200">
+          <dd className="text-ink tabular-nums">
             {progress.transcribedCount} / {progress.total}
           </dd>
         </div>
@@ -68,10 +61,7 @@ export default function UploadProgress({ progress, globalStatus, onRetry }: Uplo
       {progress.errorSegments.length > 0 && (
         <ul className="flex flex-col gap-2">
           {progress.errorSegments.map((segment) => (
-            <li
-              key={segment.segmentId}
-              className="flex flex-col gap-2 rounded-md border border-red-500/50 bg-red-500/10 px-3 py-2 text-red-200"
-            >
+            <li key={segment.segmentId} className="notice tone-danger">
               <p>
                 <span className="font-semibold">Passage {segment.seq + 1} : </span>
                 {segment.message}
@@ -79,7 +69,7 @@ export default function UploadProgress({ progress, globalStatus, onRetry }: Uplo
               <button
                 type="button"
                 onClick={() => onRetry(segment.segmentId)}
-                className="min-h-14 self-start rounded-full border border-red-400 px-4 text-sm font-medium text-red-100 hover:bg-red-500/20"
+                className="btn btn-secondary self-start"
               >
                 Réessayer
               </button>

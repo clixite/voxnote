@@ -35,6 +35,9 @@ import UploadQueueSection, { useSharedUploadQueue } from "./UploadQueueSection";
 import WakeLockBanner from "./WakeLockBanner";
 
 export interface RecorderScreenProps {
+  /** Présentation de l'app et liens de bas de page : retirés pendant une session. */
+  intro?: React.ReactNode;
+  footer?: React.ReactNode;
   /** Injectable pour les tests ; par défaut la vraie base IndexedDB de production. */
   store?: NoteStore;
   /** Injectables pour les tests, transmis tels quels à `useRecorder`/`useWakeLock`. */
@@ -54,6 +57,19 @@ export interface RecorderScreenProps {
 // Pas de sélecteur de langue dans ce ticket (hors périmètre de l'écran
 // d'enregistrement) : "auto" est la valeur par défaut retenue par le contrat.
 const DEFAULT_LANG = "auto" as const;
+
+/** État lisible en toutes lettres, avec un signe distinct : jamais la couleur seule. */
+function StatusLabel({ state }: { state: "idle" | "recording" | "paused" }) {
+  return (
+    <p className="text-body text-ink flex items-center gap-2 font-semibold">
+      {state === "recording" && (
+        <span aria-hidden="true" className="bg-rec size-3 rounded-full motion-safe:animate-pulse" />
+      )}
+      {state === "paused" && <span aria-hidden="true">❚❚</span>}
+      {state === "recording" ? "En cours" : state === "paused" ? "En pause" : "Prêt"}
+    </p>
+  );
+}
 
 /**
  * Écran d'enregistrement — assemble useRecorder, useWakeLock, UploadQueueSection
@@ -385,15 +401,32 @@ export default function RecorderScreen(props: RecorderScreenProps) {
   // cours si elle existe, sinon la dernière note retrouvée avec des
   // segments en attente (voir l'effet ci-dessus).
   const trackedNoteId = recorder.noteId ?? pendingNoteId;
+  const sessionState =
+    recorder.state === "recording" || recorder.state === "paused" ? recorder.state : "idle";
+  const hasSources = recorder.availableSources.length > 1;
+
+  // Deux zones : le contexte, qui défile, et la barre au pouce (compteur et
+  // boutons), toujours visible. L'ordre du contexte est celui de l'urgence.
   return (
-    <div className="flex w-full flex-col items-center gap-6 px-6">
+    <>
       {/* Annonces d'état pour lecteur d'écran : jamais le tick du minuteur. */}
       <div aria-live="polite" className="sr-only">
         {announcement}
       </div>
 
-      {recordingElsewhere && <OtherTabNotice createdAt={recordingElsewhere.createdAt} />}
+      {!isSessionActive && props.intro}
 
+      {/* 1. Ce qui empêche d'enregistrer ou de capter. */}
+      <ErrorBanner message={recorder.errorMessage} code={recorder.errorCode} onRetry={handleStart} />
+      <SilenceAlert silentInputs={recorder.silentInputs} mixed={source === "both"} />
+      {recorder.sourceNotice && (
+        <p role="alert" className="notice tone-warn">
+          {recorder.sourceNotice}
+        </p>
+      )}
+
+      {/* 2. Ce qui demande une décision avant d'appuyer. */}
+      {recordingElsewhere && <OtherTabNotice createdAt={recordingElsewhere.createdAt} />}
       {interruptedNote && (
         <ResumeNotice
           note={interruptedNote}
@@ -402,57 +435,22 @@ export default function RecorderScreen(props: RecorderScreenProps) {
         />
       )}
 
-      <ErrorBanner message={recorder.errorMessage} code={recorder.errorCode} onRetry={handleStart} />
-
+      {/* 3. Précautions et suivi, en retrait. */}
       <WakeLockBanner show={showWakeLockBanner} />
 
-      {recorder.sourceNotice && (
-        <p
-          role="alert"
-          className="rounded-lg border border-amber-500/60 bg-amber-500/10 px-4 py-3 text-sm text-amber-100"
-        >
-          {recorder.sourceNotice}
-        </p>
+      {hasSources && isSessionActive && (
+        <p className="text-meta text-ink-muted text-center">Source : {SOURCE_LABELS[source]}</p>
       )}
-
-      <SilenceAlert silentInputs={recorder.silentInputs} mixed={source === "both"} />
-
-      {recorder.availableSources.length > 1 &&
-        (isSessionActive ? (
-          <p className="text-sm text-slate-300">Source : {SOURCE_LABELS[source]}</p>
-        ) : (
-          <SourceSelector
-            sources={recorder.availableSources}
-            value={source}
-            disabled={recorder.isStarting}
-            onChange={setSource}
-          />
-        ))}
-
-      <RecordButton
-        state={recorder.state}
-        disabled={!recorder.mimeTypeSupported || recorder.isStarting}
-        onStart={handleStart}
-        onStop={handleStop}
-      />
-
-      {isSessionActive && (
-        <PauseResumeButton state={recorder.state} onPause={handlePause} onResume={handleResume} />
-      )}
-
-      <TimerDisplay elapsedMs={recorder.elapsedMs} state={recorder.state} />
-
-      <LevelMeter level={recorder.level} />
 
       {showSegmentStatus && (
-        <p data-testid="segment-status" className="text-sm text-slate-400">
+        <p data-testid="segment-status" className="text-meta text-ink-muted text-center">
           {recorder.segmentCount} segment{segmentsPlural ? "s" : ""} enregistré
           {segmentsPlural ? "s" : ""} et sauvegardé{segmentsPlural ? "s" : ""}.
         </p>
       )}
 
       {recorder.silentSegmentCount > 0 && (
-        <p className="notice tone-warn">
+        <p className="notice tone-neutral">
           Aucun son détecté sur {recorder.silentSegmentCount} passage
           {recorder.silentSegmentCount > 1 ? "s" : ""}. L&apos;audio est conservé.
         </p>
@@ -465,6 +463,40 @@ export default function RecorderScreen(props: RecorderScreenProps) {
           onAnnounce={setAnnouncement}
         />
       )}
-    </div>
+
+      <div className="mt-auto flex flex-col gap-4">
+        {hasSources && !isSessionActive && (
+          <SourceSelector
+            sources={recorder.availableSources}
+            value={source}
+            disabled={recorder.isStarting}
+            onChange={setSource}
+          />
+        )}
+        {/* Retiré en session : se déconnecter arrêterait l'enregistrement. */}
+        {!isSessionActive && props.footer}
+      </div>
+
+      <div className="dock gap-3">
+        <div className="flex min-h-6 items-center justify-center gap-4">
+          <StatusLabel state={sessionState} />
+          {isSessionActive && <LevelMeter level={recorder.level} />}
+        </div>
+
+        <TimerDisplay elapsedMs={recorder.elapsedMs} state={recorder.state} />
+
+        {/* Au-dessus du bouton principal, qui ne change ainsi jamais de place. */}
+        {isSessionActive && (
+          <PauseResumeButton state={recorder.state} onPause={handlePause} onResume={handleResume} />
+        )}
+
+        <RecordButton
+          state={recorder.state}
+          disabled={!recorder.mimeTypeSupported || recorder.isStarting}
+          onStart={handleStart}
+          onStop={handleStop}
+        />
+      </div>
+    </>
   );
 }

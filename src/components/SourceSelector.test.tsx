@@ -22,6 +22,15 @@ describe("SourceSelector", () => {
     expect(screen.getByText(/coche « Partager aussi l'audio »/i)).toBeInTheDocument();
   });
 
+  it("n'affiche que la description du choix courant, sans la retirer aux autres", () => {
+    render(<SourceSelector sources={ALL} value="both" onChange={() => {}} />);
+    expect(screen.getByText("Une réunion où tu parles aussi.")).not.toHaveClass("sr-only");
+    expect(screen.getByText("Ta voix et ce qui t'entoure.")).toHaveClass("sr-only");
+    expect(screen.getByRole("radio", { name: "Micro seul" })).toHaveAccessibleDescription(
+      "Ta voix et ce qui t'entoure.",
+    );
+  });
+
   it("est inactif pendant l'ouverture du partage", () => {
     render(<SourceSelector sources={ALL} value="mic" disabled onChange={() => {}} />);
     screen.getAllByRole("radio").forEach((radio) => expect(radio).toBeDisabled());

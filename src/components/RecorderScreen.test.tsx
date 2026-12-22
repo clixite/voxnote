@@ -907,3 +907,35 @@ describe("RecorderScreen", () => {
     expect(screen.queryByRole("button", { name: /supprimer/i })).not.toBeInTheDocument();
   });
 });
+
+describe("RecorderScreen — hiérarchie de l'écran", () => {
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("dit l'état en toutes lettres et ne garde que l'essentiel pendant une session", async () => {
+    setSupported("audio/webm;codecs=opus");
+    renderScreen(createFakeNoteStore(), {
+      ...recordingProps(),
+      intro: <p>présentation</p>,
+      footer: <button type="button">Se déconnecter</button>,
+    });
+
+    expect(screen.getByText("Prêt")).toBeInTheDocument();
+    expect(screen.getByText("présentation")).toBeInTheDocument();
+    expect(document.querySelector("[data-filled]")).toBeNull();
+
+    await tap(/^enregistrer$/i);
+    await screen.findByRole("button", { name: /arrêter/i });
+    expect(screen.getByText("En cours")).toBeInTheDocument();
+    expect(document.querySelector("[data-filled]")).not.toBeNull();
+    expect(screen.queryByText("présentation")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /se déconnecter/i })).not.toBeInTheDocument();
+
+    await tap(/mettre en pause/i);
+    expect(await screen.findByText("En pause")).toBeInTheDocument();
+
+    await tap(/arrêter/i);
+    expect(await screen.findByRole("button", { name: /se déconnecter/i })).toBeInTheDocument();
+  });
+});
