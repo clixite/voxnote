@@ -133,3 +133,32 @@ renommage des locuteurs par l'utilisateur.
 ### PHASE 9 — Durcissement et mise en production
 Revue sécurité et RGPD complète du périmètre étendu, Lighthouse, page
 confidentialité à jour, checklist finale.
+
+---
+
+## Dette connue, volontairement laissée
+
+Relevée par les revues, non corrigée faute d'enjeu suffisant **à ce stade**.
+Chacune a été démontrée, aucune n'est une supposition.
+
+| Point | Conséquence | Pourquoi on attend |
+|---|---|---|
+| `putTranscript` ne vérifie pas que la note existe | une suppression depuis un autre onglet peut laisser un transcript orphelin sur l'appareil — RGPD | demande de fixer le comportement attendu dans le contrat |
+| `finalizeNote(discardIfEmpty)` lit les segments puis supprime | un segment arrivé entre les deux part avec la note | repose sur une condition vraie dans le code, non vérifiée par la transaction |
+| `unmarkSilent` / `skipSilent` lisent puis écrivent | entre deux onglets, peut annuler un « transcrire quand même » ou facturer deux fois | demande un `updateSegmentWith` au contrat |
+| Statut de note calculé hors transaction | deux passes concurrentes peuvent écrire un statut périmé (`processing` par-dessus `done`) | cosmétique : se corrige à la passe suivante |
+| Annulation d'envoi limitée à l'onglet courant | un autre onglet peut écrire un blob après suppression | **disparaît avec le stockage local**, inutile d'investir |
+| Deux onglets retouchant le même texte | dernier arrivé gagne | deux saisies humaines : arbitrer demanderait une fusion, hors périmètre |
+
+**Le principe appliqué** : on corrige ce qui détruit du travail humain ou laisse
+des données personnelles en vie. On documente le reste plutôt que de l'empiler.
+
+## Ce qui attend le commanditaire, et que personne d'autre ne peut faire
+
+1. **Déployer.** Chaque test fait sur une version périmée produit un verdict faux.
+2. **Tester sur iPhone** : Safari écran verrouillé, format `mp4` à la transcription,
+   et surtout la requête de résumé, qui peut durer plusieurs minutes — Safari
+   coupe probablement les requêtes trop silencieuses.
+3. **Nommer le responsable de traitement** et une adresse de contact sur la page
+   de confidentialité. Théorique tant que l'app est pour lui seul ; plus du tout
+   dès qu'il donne le mot de passe à quelqu'un.
