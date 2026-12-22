@@ -9,9 +9,13 @@ segmenté avec pause/reprise, transcription serveur (fr, nl, en, détection auto
 liste de notes, transcript éditable, Copier, Partager (Web Share + fallback mailto),
 export .txt et .md.
 
-Hors périmètre v1, à refuser : comptes utilisateurs individuels, inscription, page
-d'administration, base de données, OAuth, synchronisation des notes entre appareils,
-résumés IA, diarisation, traduction, app native. Les notes restent local-first.
+Depuis l'extension demandée le 2026-12-22 (voir `docs/PLAN-V2.md`), le périmètre
+inclut aussi : capture du son de l'ordinateur (réunion, vidéo) en plus du micro,
+et **résumés IA avec quatre templates** (réunion, entretien, idées, cours).
+
+Hors périmètre, à refuser : inscription publique, page d'administration, OAuth,
+traduction, app native. Restent prévus mais pas faits : comptes individuels et
+synchronisation entre appareils, identification des locuteurs.
 
 ## Stack imposée
 - Next.js (App Router), TypeScript strict, Tailwind, déployé sur Vercel.
