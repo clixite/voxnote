@@ -11,14 +11,15 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     title: "VoxNote",
-    statusBarStyle: "black-translucent",
+    // "default" : une barre translucide à texte blanc serait illisible en clair.
+    statusBarStyle: "default",
   },
 };
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#111827",
+  themeColor: "#0b1120",
 };
 
 export default function RootLayout({
@@ -26,7 +27,7 @@ export default function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="fr" className="h-full">
-      <body className="flex min-h-full flex-col bg-slate-950 text-slate-50 antialiased">
+      <body className="flex min-h-full flex-col antialiased">
         <UploadQueueProvider>{children}</UploadQueueProvider>
       </body>
     </html>

@@ -1,18 +1,255 @@
 @import "tailwindcss";
 
+/*
+ * Fondations visuelles de VoxNote. Tout écran se compose avec ces tokens et ces
+ * classes, jamais avec une teinte Tailwind en dur (`slate-*`, `sky-*`...).
+ *
+ * THÈME. Le sombre est la valeur par défaut. Un écran passe au thème clair
+ * quand le système le demande ET qu'il se déclare prêt avec `data-themed`.
+ * Cet opt-in protège les écrans encore écrits avec des teintes sombres en dur.
+ */
+
+/* ---------- Couleurs : valeurs par thème ---------- */
+
+:root {
+  color-scheme: dark;
+
+  --canvas: #0b1120;
+  --surface: #141c2e;
+  --sunken: #0f1728;
+  --line: #26324a;
+  --control: #64748b;
+  --ink: #f1f5f9;
+  --ink-muted: #a7b4c8;
+
+  --accent: #38bdf8;
+  --accent-hover: #7dd3fc;
+  --on-accent: #06121f;
+  --accent-text: #7dd3fc;
+  --accent-soft: #0f2a40;
+
+  --danger: #fecaca;
+  --danger-soft: #2c1416;
+  --danger-line: #7f2d2d;
+  --warn: #fde0a8;
+  --warn-soft: #2b1f0a;
+  --warn-line: #7a5a17;
+  --ok: #a7f3d0;
+  --ok-soft: #0c261c;
+  --ok-line: #1f6f4f;
+  --info: #bae6fd;
+  --info-soft: #0c2436;
+  --info-line: #1f5f83;
+
+  /* Rouge d'enregistrement, réservé à l'écran d'enregistrement. */
+  --rec: #f87171;
+  --on-rec: #1f0606;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:has([data-themed]) {
+    color-scheme: light;
+
+    --canvas: #f5f6f8;
+    --surface: #ffffff;
+    --sunken: #eceff3;
+    --line: #dde2e9;
+    --control: #727c8c;
+    --ink: #101828;
+    --ink-muted: #4b5565;
+
+    --accent: #0b66c2;
+    --accent-hover: #09559f;
+    --on-accent: #ffffff;
+    --accent-text: #0a5cab;
+    --accent-soft: #e5f0fb;
+
+    --danger: #9b1c1c;
+    --danger-soft: #fdecec;
+    --danger-line: #e8a9a9;
+    --warn: #7a4200;
+    --warn-soft: #fff2d9;
+    --warn-line: #e3bd70;
+    --ok: #0a5f3c;
+    --ok-soft: #e2f5ec;
+    --ok-line: #93d1b4;
+    --info: #0a527f;
+    --info-soft: #e2f2fc;
+    --info-line: #9ccdea;
+
+    --rec: #c02626;
+    --on-rec: #ffffff;
+  }
+
+  /*
+   * Passerelle pour les composants encore écrits pour le sombre (aujourd'hui
+   * `DeleteNoteAction`) : leurs teintes claires deviennent foncées, sinon le
+   * texte disparaît sur fond blanc. À retirer quand ils utiliseront les tokens.
+   */
+  :root:has([data-themed]) .dark-bridge {
+    --color-red-100: #7f1d1d;
+    --color-red-200: #7f1d1d;
+    --color-red-300: #9b1c1c;
+    --color-red-400: #c02626;
+    --color-slate-100: #101828;
+    --color-slate-200: #1d2939;
+    --color-slate-500: #727c8c;
+  }
+}
+
+/* ---------- Tokens exposés à Tailwind ---------- */
+
 @theme inline {
-  --color-background: #0f172a;
-  --color-foreground: #f8fafc;
-  --color-accent: #38bdf8;
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-sunken: var(--sunken);
+  --color-line: var(--line);
+  --color-control: var(--control);
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-on-accent: var(--on-accent);
+  --color-accent-text: var(--accent-text);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-danger-line: var(--danger-line);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-warn-line: var(--warn-line);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-ok-line: var(--ok-line);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --color-info-line: var(--info-line);
+  --color-rec: var(--rec);
+  --color-on-rec: var(--on-rec);
+
   --font-sans:
     ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica,
     Arial, sans-serif;
+
+  /* Échelle typographique : quatre tailles, pas une de plus. */
+  --text-meta: 0.875rem;
+  --text-meta--line-height: 1.25rem;
+  --text-body: 1.0625rem;
+  --text-body--line-height: 1.625rem;
+  --text-title: 1.3125rem;
+  --text-title--line-height: 1.75rem;
+  --text-display: 2rem;
+  --text-display--line-height: 2.375rem;
+  --text-display--letter-spacing: -0.02em;
+
+  /* Cibles tactiles : 48 px minimum, 56 px pour les actions principales. */
+  --spacing-tap: 3rem;
+  --spacing-tap-lg: 3.5rem;
+
+  --radius-field: 0.75rem;
+  --radius-card: 1.125rem;
 }
 
-html {
-  color-scheme: dark;
+/*
+ * RYTHME (base 4 px) : gap-2 à l'intérieur d'un groupe, gap-4 entre deux blocs,
+ * gap-8 entre deux sections. Marge latérale d'écran : 16 px.
+ */
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--canvas);
+    color: var(--ink);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
+  }
 }
 
-body {
-  font-family: var(--font-sans);
+/* ---------- Composants de base ---------- */
+
+@layer components {
+  /* Colonne d'écran, pensée téléphone ; le desktop la centre. */
+  .screen {
+    @apply mx-auto flex w-full max-w-2xl flex-1 flex-col gap-4 pt-4;
+    padding-left: max(1rem, env(safe-area-inset-left));
+    padding-right: max(1rem, env(safe-area-inset-right));
+  }
+
+  /* Barre d'action au pouce : collée en bas, dernier enfant d'un `.screen`. */
+  .dock {
+    @apply border-line bg-canvas sticky bottom-0 z-10 -mx-4 mt-auto flex flex-col gap-2 border-t px-4 pt-3;
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+
+  .btn {
+    @apply min-h-tap text-meta inline-flex cursor-pointer items-center justify-center gap-2 rounded-full border border-transparent px-4 text-center font-semibold transition-[background-color,border-color,transform,opacity] duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100;
+  }
+
+  .btn-primary {
+    @apply min-h-tap-lg bg-accent text-body text-on-accent hover:bg-accent-hover;
+  }
+
+  .btn-secondary {
+    @apply border-control bg-surface text-ink hover:bg-sunken;
+  }
+
+  .btn-quiet {
+    @apply text-accent-text hover:bg-accent-soft;
+  }
+
+  .card {
+    @apply rounded-card border-line bg-surface border;
+  }
+
+  .field {
+    @apply rounded-field border-control bg-surface text-body text-ink w-full border px-4 py-3 disabled:opacity-60;
+  }
+
+  /* Message encadré : à combiner avec une teinte `.tone-*`. */
+  .notice {
+    @apply rounded-field text-meta flex flex-col gap-2 border px-4 py-3;
+  }
+
+  .badge {
+    @apply text-meta inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 font-semibold;
+  }
+
+  /* Teintes d'état. Toujours accompagnées d'un libellé ou d'une icône. */
+  .tone-danger {
+    @apply border-danger-line bg-danger-soft text-danger;
+  }
+  .tone-warn {
+    @apply border-warn-line bg-warn-soft text-warn;
+  }
+  .tone-ok {
+    @apply border-ok-line bg-ok-soft text-ok;
+  }
+  .tone-info {
+    @apply border-info-line bg-info-soft text-info;
+  }
+  .tone-neutral {
+    @apply border-line bg-sunken text-ink-muted;
+  }
+
+  .link {
+    @apply text-accent-text underline underline-offset-4;
+  }
+
+  .skeleton {
+    @apply rounded-field bg-sunken motion-safe:animate-pulse;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
