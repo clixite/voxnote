@@ -29,7 +29,7 @@ import PauseResumeButton from "./PauseResumeButton";
 import RecordButton from "./RecordButton";
 import ResumeNotice, { type ResumeNoticeInfo } from "./ResumeNotice";
 import SilenceAlert from "./SilenceAlert";
-import SourceSelector, { SOURCE_LABELS } from "./SourceSelector";
+import SourceSelector, { SOURCE_LABELS, SystemAudioUnavailable } from "./SourceSelector";
 import TimerDisplay from "./TimerDisplay";
 import UploadQueueSection, { useSharedUploadQueue } from "./UploadQueueSection";
 import WakeLockBanner from "./WakeLockBanner";
@@ -473,6 +473,7 @@ export default function RecorderScreen(props: RecorderScreenProps) {
             onChange={setSource}
           />
         )}
+        {!hasSources && !isSessionActive && <SystemAudioUnavailable />}
         {/* Retiré en session : se déconnecter arrêterait l'enregistrement. */}
         {!isSessionActive && props.footer}
       </div>

@@ -1,5 +1,7 @@
 "use client";
 
+import { useSyncExternalStore } from "react";
+
 import type { RecordingSource } from "@/lib/recorder/capture";
 
 export const SOURCE_LABELS: Record<RecordingSource, string> = {
@@ -71,5 +73,29 @@ export default function SourceSelector({ sources, value, disabled, onChange }: S
         </p>
       )}
     </fieldset>
+  );
+}
+
+/** Même critère que `detectSystemAudioSupport` pour reconnaître un écran tactile. */
+const TOUCH_ONLY_QUERY = "(hover: none) and (pointer: coarse)";
+
+const subscribeNever = () => () => {};
+const readDevice = () => (window.matchMedia?.(TOUCH_ONLY_QUERY).matches ? "touch" : "desktop");
+// Rien au rendu serveur : les capacités du navigateur n'y sont pas connues.
+const readDeviceOnServer = () => null;
+
+/**
+ * Remplace le sélecteur quand seul le micro est possible : sans explication,
+ * l'absence du choix passe pour une panne. À n'afficher que dans ce cas.
+ */
+export function SystemAudioUnavailable() {
+  const device = useSyncExternalStore(subscribeNever, readDevice, readDeviceOnServer);
+  if (!device) return null;
+  return (
+    <p className="text-meta text-ink-muted text-center">
+      {device === "touch"
+        ? "Sur téléphone et tablette, seul le micro peut être enregistré : parfait pour une note dictée. Pour le son d'une réunion ou d'une vidéo, utilise un ordinateur avec Chrome ou Edge."
+        : "Ce navigateur n'enregistre que le micro. Pour le son d'une réunion ou d'une vidéo, ouvre VoxNote dans Chrome ou Edge sur un ordinateur."}
+    </p>
   );
 }

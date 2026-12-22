@@ -1,5 +1,5 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   createFakeDisplayStream,
@@ -23,6 +23,7 @@ beforeEach(() => {
 afterEach(() => {
   restore?.();
   restore = undefined;
+  vi.unstubAllGlobals();
   window.localStorage.clear();
 });
 
@@ -67,11 +68,33 @@ async function segments(store: ReturnType<typeof createFakeNoteStore>) {
 const recorded = () => FakeMediaRecorder.instances.at(-1)!.stream;
 
 describe("RecorderScreen — sources", () => {
-  it("sans getDisplayMedia, aucune option n'est proposée", () => {
+  it("capture disponible : le choix est proposé, sans message de limite", () => {
+    setup();
+    expect(screen.getAllByRole("radio")).toHaveLength(3);
+    expect(screen.queryByText(/Chrome ou Edge/)).not.toBeInTheDocument();
+  });
+
+  it("indisponible sur téléphone ou tablette : renvoie vers un ordinateur", () => {
     restore = installFakeMediaDevices({});
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(hover: none) and (pointer: coarse)",
+    }));
     render(<RecorderScreen store={createFakeNoteStore()} />);
     expect(screen.queryByRole("radio")).not.toBeInTheDocument();
-    expect(screen.queryByText(/ordinateur/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/sur téléphone et tablette/i)).toHaveTextContent(
+      /utilise un ordinateur avec Chrome ou Edge/,
+    );
+  });
+
+  it("indisponible sur ordinateur : propose Chrome ou Edge", () => {
+    restore = installFakeMediaDevices({ displayAudio: false });
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    render(<RecorderScreen store={createFakeNoteStore()} />);
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    expect(screen.getByText(/ce navigateur n'enregistre que le micro/i)).toHaveTextContent(
+      /Chrome ou Edge sur un ordinateur/,
+    );
+    expect(screen.queryByText(/téléphone/i)).not.toBeInTheDocument();
   });
 
   it("le micro reste la source par défaut", async () => {
