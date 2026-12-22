@@ -25,6 +25,8 @@ const ADVICE_BY_CODE: Partial<Record<RecorderErrorCode, string>> = {
     "Aucun micro n'est détecté. Branche un micro, ou vérifie que ton appareil en a bien un d'activé, puis réessaie.",
   "microphone-busy":
     "Une autre application (ou un autre onglet) utilise déjà le micro. Ferme-la, puis réessaie.",
+  "no-system-audio":
+    "Pour une réunion dans le navigateur, choisis son onglet et coche « Partager aussi l'audio de l'onglet ». Pour Teams ou une autre application installée, choisis « Tout l'écran » et coche « Partager aussi l'audio du système » (si la case n'apparaît pas, ton système ne le permet pas : ouvre la réunion dans le navigateur).",
 };
 
 /**

@@ -6,6 +6,7 @@ import type { CreateAudioContextFn, GetUserMediaFn } from "@/hooks/useRecorder";
 import { useRecorder } from "@/hooks/useRecorder";
 import type { DocumentVisibilityLike, WakeLockLike } from "@/hooks/useWakeLock";
 import { useWakeLock } from "@/hooks/useWakeLock";
+import type { RecordingSource } from "@/lib/recorder/capture";
 import type { CreateMediaRecorderFn } from "@/lib/recorder/engine";
 import type { IsTypeSupportedFn } from "@/lib/recorder/mime-types";
 import { createIndexedDbNoteStore } from "@/lib/store/indexeddb";
@@ -27,6 +28,7 @@ import OtherTabNotice from "./OtherTabNotice";
 import PauseResumeButton from "./PauseResumeButton";
 import RecordButton from "./RecordButton";
 import ResumeNotice, { type ResumeNoticeInfo } from "./ResumeNotice";
+import SourceSelector, { SOURCE_LABELS } from "./SourceSelector";
 import TimerDisplay from "./TimerDisplay";
 import UploadQueueSection, { useSharedUploadQueue } from "./UploadQueueSection";
 import WakeLockBanner from "./WakeLockBanner";
@@ -76,6 +78,7 @@ export default function RecorderScreen(props: RecorderScreenProps) {
   const wakeLock = useWakeLock({ wakeLock: props.wakeLock, documentRef: props.documentRef });
 
   const [announcement, setAnnouncement] = useState("");
+  const [source, setSource] = useState<RecordingSource>("mic");
   const [interruptedNote, setInterruptedNote] = useState<ResumeNoticeInfo | null>(null);
   const [recordingElsewhere, setRecordingElsewhere] = useState<{
     noteId: string;
@@ -327,7 +330,7 @@ export default function RecorderScreen(props: RecorderScreenProps) {
   function handleStart() {
     const abandoned = interruptedNote;
     recorder
-      .start(DEFAULT_LANG)
+      .start(DEFAULT_LANG, { source })
       .then(() => {
         if (!abandoned) return;
         // Un nouvel enregistrement écrase le marqueur : sans cette clôture,
@@ -348,7 +351,7 @@ export default function RecorderScreen(props: RecorderScreenProps) {
   // la note n'est ni reprise ni terminée.
   function handleResumeInterruptedNote(info: ResumeNoticeInfo) {
     setInterruptedNote(null);
-    recorder.start(DEFAULT_LANG, { noteId: info.noteId }).catch(async () => {
+    recorder.start(DEFAULT_LANG, { noteId: info.noteId, source }).catch(async () => {
       // Erreur déjà reflétée dans errorMessage/errorCode par le hook.
       const note = await store.getNote(info.noteId).catch(() => undefined);
       if (note && mountedRef.current) setInterruptedNote(info);
@@ -402,9 +405,30 @@ export default function RecorderScreen(props: RecorderScreenProps) {
 
       <WakeLockBanner show={showWakeLockBanner} />
 
+      {recorder.sourceNotice && (
+        <p
+          role="alert"
+          className="rounded-lg border border-amber-500/60 bg-amber-500/10 px-4 py-3 text-sm text-amber-100"
+        >
+          {recorder.sourceNotice}
+        </p>
+      )}
+
+      {recorder.availableSources.length > 1 &&
+        (isSessionActive ? (
+          <p className="text-sm text-slate-300">Source : {SOURCE_LABELS[source]}</p>
+        ) : (
+          <SourceSelector
+            sources={recorder.availableSources}
+            value={source}
+            disabled={recorder.isStarting}
+            onChange={setSource}
+          />
+        ))}
+
       <RecordButton
         state={recorder.state}
-        disabled={!recorder.mimeTypeSupported}
+        disabled={!recorder.mimeTypeSupported || recorder.isStarting}
         onStart={handleStart}
         onStop={handleStop}
       />

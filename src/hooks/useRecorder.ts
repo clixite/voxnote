@@ -9,8 +9,15 @@
  * Le hook ne dépend que de l'interface `NoteStore` (src/types/notes.ts),
  * jamais d'une implémentation concrète — elle est développée en parallèle.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
+import {
+  detectSystemAudioSupport,
+  openCapture,
+  type CaptureInput,
+  type CaptureSession,
+  type RecordingSource,
+} from "@/lib/recorder/capture";
 import type { RecorderState } from "@/lib/recorder/machine";
 import {
   RecorderEngine,
@@ -59,6 +66,8 @@ export interface StartRecordingOptions {
    * directement pour retrouver la note interrompue et ses segments.
    */
   noteId?: string;
+  /** Ce qu'on enregistre. Défaut : le micro seul. */
+  source?: RecordingSource;
 }
 
 export interface UseRecorderResult {
@@ -80,6 +89,12 @@ export interface UseRecorderResult {
   mimeTypeSupported: boolean;
   /** Niveau sonore normalisé (0..1) pour un VU-mètre ; 0 si non disponible. */
   level: number;
+  /** Sources que ce navigateur sait réellement capter. */
+  availableSources: readonly RecordingSource[];
+  /** `true` pendant la demande d'accès (fenêtre de partage, permission micro). */
+  isStarting: boolean;
+  /** Message quand une source a été coupée en cours d'enregistrement. */
+  sourceNotice: string | undefined;
   /**
    * Démarre un enregistrement. `lang` sert à créer une nouvelle note ; passer
    * `{ noteId }` reprend une note existante à la place (voir `StartRecordingOptions`).
@@ -96,6 +111,19 @@ export interface UseRecorderResult {
   resumeAudioContext: () => Promise<void>;
 }
 
+const MIC_ONLY: readonly RecordingSource[] = ["mic"];
+const ALL_SOURCES: readonly RecordingSource[] = ["mic", "system", "both"];
+const subscribeNever = () => () => {};
+
+function lostInputNotice(lost: CaptureInput, remaining: CaptureInput[]): string {
+  const what = lost === "system" ? "Le partage du son de l'ordinateur a été arrêté" : "Le micro a été coupé";
+  if (remaining.length === 0) {
+    return `${what} : l'enregistrement s'est terminé. Tout ce qui a été enregistré est sauvegardé.`;
+  }
+  const rest = remaining.includes("mic") ? "ton micro" : "le son de l'ordinateur";
+  return `${what}. L'enregistrement continue avec ${rest} seulement.`;
+}
+
 const EMPTY_SNAPSHOT: RecorderEngineSnapshot = { state: "idle", segmentCount: 0, elapsedMs: 0 };
 
 function defaultGetUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream> {
@@ -110,7 +138,7 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
   const { store } = options;
 
   const engineRef = useRef<RecorderEngine | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
+  const captureRef = useRef<CaptureSession | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -124,6 +152,14 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
   const [errorCode, setErrorCode] = useState<RecorderErrorCode | undefined>(undefined);
   const [mimeTypeSupported, setMimeTypeSupported] = useState(true);
   const [level, setLevel] = useState(0);
+  const [isStarting, setIsStarting] = useState(false);
+  const [sourceNotice, setSourceNotice] = useState<string | undefined>(undefined);
+  // Lu côté client seulement : le rendu serveur ne propose que le micro.
+  const systemAudioSupported = useSyncExternalStore(
+    subscribeNever,
+    detectSystemAudioSupport,
+    () => false,
+  );
 
   const getUserMedia = useMemo<GetUserMediaFn>(
     () => options.getUserMedia ?? defaultGetUserMedia,
@@ -151,11 +187,15 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
     if (ctx) void ctx.close().catch(() => {});
   }, []);
 
+  const createAudioContext = useMemo<CreateAudioContextFn | undefined>(
+    () =>
+      options.createAudioContext ??
+      (typeof AudioContext !== "undefined" ? () => new AudioContext() : undefined),
+    [options.createAudioContext],
+  );
+
   const startVuMeter = useCallback(
     async (stream: MediaStream) => {
-      const createAudioContext =
-        options.createAudioContext ??
-        (typeof AudioContext !== "undefined" ? () => new AudioContext() : undefined);
       if (!createAudioContext) return; // VU-mètre indisponible : dégradation silencieuse, hors périmètre bloquant
 
       try {
@@ -188,7 +228,7 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
         // Le VU-mètre est un bonus visuel : son échec ne doit jamais bloquer l'enregistrement.
       }
     },
-    [options.createAudioContext],
+    [createAudioContext],
   );
 
   const resumeAudioContext = useCallback(async () => {
@@ -199,8 +239,8 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
   }, []);
 
   const teardownStream = useCallback(() => {
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    streamRef.current = null;
+    captureRef.current?.release();
+    captureRef.current = null;
   }, []);
 
   // Relâchement quand le segment en cours peut ne pas être écrit (démontage,
@@ -209,14 +249,14 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
   // attende la même écriture.
   const releaseCapture = useCallback(() => {
     const engine = engineRef.current;
-    const stream = streamRef.current;
-    streamRef.current = null;
-    const stopTracks = () => stream?.getTracks().forEach((track) => track.stop());
+    const capture = captureRef.current;
+    captureRef.current = null;
+    const stopTracks = () => capture?.release();
     if (engine) void engine.dispose().then(stopTracks);
     else stopTracks();
   }, []);
 
-  const start = useCallback(
+  const startSession = useCallback(
     async (lang: LangSetting, startOptions: StartRecordingOptions = {}) => {
       const generation = ++startGenerationRef.current;
       const isAbandoned = () => generation !== startGenerationRef.current;
@@ -233,6 +273,7 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
       setErrorMessage(undefined);
       setErrorCode(undefined);
       setMimeTypeSupported(true);
+      setSourceNotice(undefined);
 
       // Vérifié avant toute demande de permission : inutile de faire prompter
       // le micro sur un navigateur qui ne pourra de toute façon rien enregistrer.
@@ -262,9 +303,12 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
 
       if (isAbandoned()) throw abandonedError();
 
-      let stream: MediaStream;
+      let capture: CaptureSession;
       try {
-        stream = await getUserMedia({ audio: true });
+        capture = await openCapture(startOptions.source ?? "mic", {
+          getUserMedia,
+          createAudioContext,
+        });
       } catch (rawError) {
         if (isAbandoned()) throw abandonedError();
         const err = toRecorderError(rawError);
@@ -273,13 +317,14 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
         setErrorCode(err.code);
         throw err;
       }
-      const stopOwnTracks = () => stream.getTracks().forEach((track) => track.stop());
-      // Écran quitté pendant la demande d'accès au micro.
+      const { stream } = capture;
+      const stopOwnTracks = () => capture.release();
+      // Écran quitté pendant la demande d'accès.
       if (isAbandoned()) {
         stopOwnTracks();
         throw abandonedError();
       }
-      streamRef.current = stream;
+      captureRef.current = capture;
 
       // Ne supprime jamais une note reprise, ni une note qui a déjà de l'audio.
       const discardNewNote = async (id: string) => {
@@ -345,10 +390,18 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
         throw abandonedError();
       }
 
+      // La segmentation ne voit rien de tout ça : quand il reste une entrée, le
+      // flux mélangé continue ; sinon on arrête comme sur un appui « Arrêter ».
+      capture.onInputLost((lost, remaining) => {
+        if (captureRef.current !== capture) return;
+        setSourceNotice(lostInputNotice(lost, remaining));
+        if (remaining.length === 0) void engine.stop().catch(() => {});
+      });
       void startVuMeter(stream);
     },
     [
       getUserMedia,
+      createAudioContext,
       isTypeSupported,
       store,
       options.segmentMs,
@@ -360,6 +413,23 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
       teardownStream,
       releaseCapture,
     ],
+  );
+
+  // Couvre toutes les sorties de `startSession`, erreurs comprises : un bouton
+  // ne doit jamais rester bloqué sur « démarrage en cours ».
+  const start = useCallback(
+    async (lang: LangSetting, startOptions?: StartRecordingOptions) => {
+      setIsStarting(true);
+      const session = startSession(lang, startOptions);
+      // Incrémenté par `startSession` avant son premier `await`.
+      const generation = startGenerationRef.current;
+      try {
+        await session;
+      } finally {
+        if (generation === startGenerationRef.current) setIsStarting(false);
+      }
+    },
+    [startSession],
   );
 
   const pause = useCallback(async () => {
@@ -418,6 +488,9 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
     errorCode,
     mimeTypeSupported,
     level: isTerminal ? 0 : level,
+    availableSources: systemAudioSupported ? ALL_SOURCES : MIC_ONLY,
+    isStarting,
+    sourceNotice,
     start,
     pause,
     resume,
