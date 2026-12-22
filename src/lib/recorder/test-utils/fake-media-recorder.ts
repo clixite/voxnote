@@ -64,6 +64,20 @@ export class FakeMediaRecorder {
     }
     this.state = "recording";
     this.chunkSeq = 0;
+    // Comme un vrai `MediaRecorder` : quand toutes les pistes sont coupées de
+    // l'extérieur, il s'arrête seul et livre les données captées jusque-là.
+    const tracks = this.stream.getTracks();
+    for (const track of tracks) {
+      track.addEventListener?.("ended", () => {
+        if (this.state === "inactive") return;
+        if (!tracks.every((t) => t.readyState === "ended")) return;
+        this.state = "inactive";
+        queueMicrotask(() => {
+          this.emitChunk();
+          this.onstop?.();
+        });
+      });
+    }
     if (timesliceMs) {
       this.timesliceTimer = setInterval(() => this.emitChunk(), timesliceMs);
     }

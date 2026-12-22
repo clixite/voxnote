@@ -1,5 +1,14 @@
 export { FakeMediaRecorder, type FakeMediaRecorderState } from "./fake-media-recorder";
-export { createFakeMediaStream, type FakeMediaStreamTrack } from "./fake-media-stream";
+export {
+  createFakeMediaStream,
+  createFakeTrack,
+  type FakeMediaStreamTrack,
+} from "./fake-media-stream";
+export {
+  createFakeDisplayStream,
+  FakeAudioContext,
+  installFakeMediaDevices,
+} from "./fake-capture-env";
 
 /**
  * `createMemoryNoteStore` (src/lib/store/memory.ts) EST le double `NoteStore`

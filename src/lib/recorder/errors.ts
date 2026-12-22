@@ -17,6 +17,9 @@ export type RecorderErrorCode =
   | "note-not-found"
   | "duplicate-segment"
   | "storage-full"
+  | "no-system-audio"
+  | "share-cancelled"
+  | "share-failed"
   | "unknown";
 
 export class RecorderError extends Error {
@@ -51,6 +54,12 @@ const MESSAGES: Record<RecorderErrorCode, string> = {
     "Cette note est déjà en cours d'enregistrement ailleurs, probablement dans un autre onglet. Termine-la là-bas, ou arrête cet enregistrement-ci : les deux ne peuvent pas continuer en même temps sur la même note.",
   "storage-full":
     "Le stockage de cet appareil est plein : l'enregistrement s'est arrêté. Tout ce qui a déjà été enregistré est intact et sauvegardé. Libère de la place sur ton appareil, puis démarre un nouvel enregistrement.",
+  "no-system-audio":
+    "Le partage ne contient aucun son, donc rien n'a été enregistré. Recommence et coche « Partager aussi l'audio » (en bas de la fenêtre de partage) après avoir choisi un onglet ou tout l'écran. Une fenêtre seule ne transmet pas de son.",
+  "share-cancelled":
+    "Le partage a été annulé ou refusé, donc rien n'a été enregistré. Relance l'enregistrement et choisis ce que tu veux partager.",
+  "share-failed":
+    "Impossible de capter le son de l'ordinateur avec ce navigateur. Réessaie, ou choisis « Micro seul ».",
   unknown:
     "Impossible d'accéder au microphone, pour une raison inconnue. Réessaie ; si ça persiste, redémarre ton navigateur ou utilise un autre appareil.",
 };
