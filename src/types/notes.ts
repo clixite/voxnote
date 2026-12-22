@@ -142,8 +142,19 @@ export interface NoteStore {
    * à raisonner dès qu'un second écrivain apparaît.
    */
   appendSegment(input: AppendSegmentInput): Promise<Segment>;
-  /** Triés par `seq` croissant. */
+  /** Triés par `seq` croissant. **Charge les blobs audio** : ne l'utilise pas
+   * pour un simple décompte, vois `countSegments`. */
   listSegments(noteId: string): Promise<Segment[]>;
+
+  /**
+   * Nombre de segments d'une note, **sans charger leurs blobs**.
+   *
+   * La liste de notes affiche ce nombre par ligne. Le dériver de
+   * `listSegments` lirait plusieurs mégaoctets d'audio par note pour afficher
+   * un chiffre — sur 30 lignes et un téléphone, c'est inacceptable. IndexedDB
+   * sait compter sur un index sans matérialiser les enregistrements.
+   */
+  countSegments(noteId: string): Promise<number>;
   updateSegment(
     id: string,
     patch: Partial<Omit<Segment, "id" | "noteId" | "seq">>,
