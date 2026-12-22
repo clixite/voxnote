@@ -10,6 +10,7 @@
  * l'écran en laissant son audio en ligne : une suppression qui *paraît*
  * complète sans l'être, pire qu'un échec visible.
  */
+import { clearDraft } from "@/components/transcript/draftJournal";
 import type { ApiErrorBody } from "@/types/api";
 import type { NoteStore } from "@/types/notes";
 
@@ -47,5 +48,7 @@ export function createDeleteNote(store: NoteStore, fetchImpl: typeof fetch = fet
 
     // Atteint seulement si le serveur a confirmé la suppression de l'audio.
     await store.deleteNote(noteId);
+    // RGPD : le brouillon de secours contient lui aussi le texte.
+    clearDraft(noteId);
   };
 }

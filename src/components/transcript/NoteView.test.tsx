@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createDeleteNote } from "@/components/deleteNote";
 import { createMemoryNoteStore } from "@/lib/store/memory";
 import type { NoteStore, SegmentStatus } from "@/types/notes";
 
+import { readDraft, writeDraft } from "./draftJournal";
 import NoteView from "./NoteView";
 
 const writeText = vi.fn<(text: string) => Promise<void>>();
@@ -18,6 +20,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  window.localStorage.clear();
   setNavigator("share", undefined);
   vi.restoreAllMocks();
 });
@@ -101,6 +104,34 @@ describe("NoteView", () => {
       leave(view.unmount);
     });
     await waitFor(async () => expect((await store.getNote(noteId))?.text).toBe("dernière frappe"));
+  });
+
+  it("rejoue la saisie dont l'écriture n'a pas abouti avant le rechargement", async () => {
+    const { store, noteId } = await seed([{ seq: 0, text: "brut" }]);
+    // IndexedDB coupée par le déchargement : la promesse ne se résout jamais.
+    const update = vi.spyOn(store, "updateNote").mockReturnValue(new Promise(() => {}));
+    const first = render(<NoteView noteId={noteId} store={store} debounceMs={60_000} />);
+    fireEvent.change(await textbox(), { target: { value: "tapé juste avant" } });
+    act(() => void window.dispatchEvent(new Event("pagehide")));
+    expect(readDraft(noteId)).toBe("tapé juste avant");
+    first.unmount();
+    update.mockRestore();
+
+    render(<NoteView noteId={noteId} store={store} />);
+    expect((await textbox()).value).toBe("tapé juste avant");
+    await screen.findByText("Modification enregistrée.");
+    expect(await store.getNote(noteId)).toMatchObject({
+      text: "tapé juste avant",
+      textEdited: true,
+    });
+    expect(readDraft(noteId)).toBeNull();
+  });
+
+  it("la suppression de la note efface aussi le brouillon de secours", async () => {
+    const { store, noteId } = await seed([{ seq: 0, text: "brut" }]);
+    writeDraft(noteId, "secret");
+    await createDeleteNote(store, vi.fn().mockResolvedValue(new Response(null)))(noteId);
+    expect(readDraft(noteId)).toBeNull();
   });
 
   it("ne renvoie plus vers l'accueil pour faire avancer l'envoi", async () => {

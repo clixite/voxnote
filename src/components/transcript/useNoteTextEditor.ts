@@ -2,7 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { NoteNotFoundError } from "@/lib/store/errors";
 import type { NoteStore } from "@/types/notes";
+
+import { clearDraft, readDraft, writeDraft } from "./draftJournal";
 
 export const SAVE_DEBOUNCE_MS = 500;
 
@@ -11,12 +14,15 @@ export type SaveState = "idle" | "saving" | "saved" | "error";
 /**
  * Brouillon du texte édité, persisté avec un debounce. L'écriture en attente
  * est aussi forcée quand la page est masquée, quittée ou démontée : sinon les
- * dernières frappes seraient perdues.
+ * dernières frappes seraient perdues. Elle est d'abord journalisée de façon
+ * synchrone (voir draftJournal.ts), pour survivre à un rechargement immédiat.
  */
 export function useNoteTextEditor(store: NoteStore, noteId: string, debounceMs: number) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const [saveState, setSaveState] = useState<SaveState>("idle");
-  const pendingRef = useRef<string | null>(null);
+  // Saisie qu'un déchargement précédent n'a pas laissé le temps d'écrire.
+  const [restored] = useState(() => readDraft(noteId));
+  const [draft, setDraft] = useState<string | null>(restored);
+  const [saveState, setSaveState] = useState<SaveState>(restored === null ? "idle" : "saving");
+  const pendingRef = useRef<string | null>(restored);
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // Les écritures sont chaînées : une ancienne ne doit pas doubler une récente.
   const chainRef = useRef<Promise<void>>(Promise.resolve());
@@ -26,11 +32,15 @@ export function useNoteTextEditor(store: NoteStore, noteId: string, debounceMs: 
     const text = pendingRef.current;
     if (text === null) return;
     pendingRef.current = null;
+    writeDraft(noteId, text);
     chainRef.current = chainRef.current.then(async () => {
       try {
         await store.updateNote(noteId, { text, textEdited: true });
+        clearDraft(noteId, text);
         setSaveState("saved");
-      } catch {
+      } catch (error) {
+        // Note supprimée : son texte ne doit pas lui survivre.
+        if (error instanceof NoteNotFoundError) clearDraft(noteId);
         // Gardé pour le prochain essai, sauf si une frappe plus récente l'a remplacé.
         pendingRef.current ??= text;
         setSaveState("error");
@@ -53,6 +63,7 @@ export function useNoteTextEditor(store: NoteStore, noteId: string, debounceMs: 
     const onHide = () => {
       if (document.visibilityState === "hidden") flush();
     };
+    if (restored !== null) flush();
     window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", onHide);
     return () => {
@@ -60,7 +71,7 @@ export function useNoteTextEditor(store: NoteStore, noteId: string, debounceMs: 
       document.removeEventListener("visibilitychange", onHide);
       flush();
     };
-  }, [flush]);
+  }, [flush, restored]);
 
   return { draft, saveState, edit, flush };
 }
