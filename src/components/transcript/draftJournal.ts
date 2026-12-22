@@ -9,6 +9,26 @@
  * on retombe sur la seule écriture IndexedDB.
  */
 const PREFIX = "voxnote:note-draft:";
+/** Passages muets dont la transcription a été demandée (identifiants seulement, aucun contenu). */
+const FORCED_PREFIX = "voxnote:note-forced:";
+
+export function readForced(noteId: string): string[] {
+  try {
+    const value: unknown = JSON.parse(window.localStorage.getItem(FORCED_PREFIX + noteId) ?? "[]");
+    return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeForced(noteId: string, segmentIds: readonly string[]): void {
+  try {
+    if (segmentIds.length === 0) window.localStorage.removeItem(FORCED_PREFIX + noteId);
+    else window.localStorage.setItem(FORCED_PREFIX + noteId, JSON.stringify(segmentIds));
+  } catch {
+    // Stockage bloqué : le suivi ne survivra pas à un rechargement.
+  }
+}
 
 export function readDraft(noteId: string): string | null {
   try {
@@ -26,11 +46,15 @@ export function writeDraft(noteId: string, text: string): void {
   }
 }
 
-/** Avec `savedText`, ne retire que si aucune saisie plus récente n'a été journalisée. */
+/**
+ * Avec `savedText`, ne retire que si aucune saisie plus récente n'a été
+ * journalisée. Sans, la note disparaît : tout ce qui la concerne est effacé.
+ */
 export function clearDraft(noteId: string, savedText?: string): void {
   try {
     if (savedText !== undefined && readDraft(noteId) !== savedText) return;
     window.localStorage.removeItem(PREFIX + noteId);
+    if (savedText === undefined) writeForced(noteId, []);
   } catch {
     // idem
   }

@@ -10,7 +10,9 @@ import type { Note, NoteStore, Segment, Transcript } from "@/types/notes";
 import CompletenessNotice from "./CompletenessNotice";
 import FailedPassages from "./FailedPassages";
 import NoteActions from "./NoteActions";
+import SilentPassages from "./SilentPassages";
 import { displayTitle, getCompleteness, noteDetails, resolveNoteText } from "./transcript";
+import { useForcedTranscription } from "./useForcedTranscription";
 import { SAVE_DEBOUNCE_MS, useNoteTextEditor } from "./useNoteTextEditor";
 
 export interface NoteViewProps {
@@ -50,9 +52,15 @@ export default function NoteView({
   const [unlocked, setUnlocked] = useState(false);
   const editor = useNoteTextEditor(store, noteId, debounceMs);
   const queue = useSharedUploadQueue()?.queue;
+  const forced = useForcedTranscription(noteId, queue?.forceTranscribe);
+  const { settle, requested } = forced;
 
   const incomplete =
     state.phase === "ready" && !getCompleteness(state.note, state.segments).complete;
+
+  // Passage muet dont la reprise est demandée mais pas encore relue du store.
+  const awaiting =
+    state.phase === "ready" && state.segments.some((s) => s.silent && requested.has(s.id));
 
   useEffect(() => {
     let cancelled = false;
@@ -64,6 +72,7 @@ export default function NoteView({
         const transcripts = await store.listTranscripts(noteId);
         const note = await store.getNote(noteId);
         if (cancelled) return;
+        if (note) settle(note, segments, transcripts);
         setState(note ? { phase: "ready", note, segments, transcripts } : { phase: "missing" });
       } catch {
         // Une relecture ratée ne remplace pas un texte déjà affiché.
@@ -71,7 +80,7 @@ export default function NoteView({
       }
     }
     void load();
-    if (!incomplete) {
+    if (!incomplete && !awaiting) {
       return () => {
         cancelled = true;
       };
@@ -81,7 +90,7 @@ export default function NoteView({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [store, noteId, incomplete, pollMs]);
+  }, [store, noteId, incomplete, awaiting, pollMs, settle]);
 
   if (state.phase !== "ready") {
     return (
@@ -122,6 +131,13 @@ export default function NoteView({
   // qu'il manque quelque chose, l'utilisateur peut choisir de modifier.
   const canUnlock = !completeness.complete && completeness.pending === 0 && !textEdited;
   const readOnly = !completeness.complete && !textEdited && !unlocked;
+  const allSilent = segments.length > 0 && segments.every((s) => s.silent);
+
+  function appendRecovered(segmentId: string, recovered: string) {
+    editor.edit(text.trim() ? `${text}\n\n${recovered}` : recovered);
+    editor.flush();
+    forced.forget(segmentId);
+  }
 
   return (
     <main data-themed className="screen min-h-dvh">
@@ -133,6 +149,14 @@ export default function NoteView({
 
       <CompletenessNotice completeness={completeness} textEdited={textEdited} />
       <FailedPassages segments={segments} onRetry={queue?.retrySegment} />
+      <SilentPassages
+        segments={segments}
+        transcripts={transcripts}
+        textEdited={textEdited}
+        offline={queue?.globalStatus === "offline"}
+        forced={forced}
+        onAppend={appendRecovered}
+      />
 
       {/* Le texte prend toute la hauteur restante : un seul grand espace de lecture. */}
       <div className="flex flex-1 flex-col gap-2">
@@ -158,7 +182,9 @@ export default function NoteView({
           aria-describedby={readOnly ? "transcript-help" : undefined}
           onChange={(event) => editor.edit(event.target.value)}
           onBlur={editor.flush}
-          placeholder="Aucun texte pour le moment."
+          placeholder={
+            allSilent ? "Pas de texte : aucun son n'a été détecté." : "Aucun texte pour le moment."
+          }
           className="field read-only:bg-sunken placeholder:text-ink-muted min-h-56 flex-1 basis-64 resize-none leading-7"
         />
         {editor.saveState === "error" ? (
