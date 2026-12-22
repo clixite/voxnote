@@ -84,6 +84,20 @@ export interface Segment {
    */
   attempts: number;
   /**
+   * Vrai si le niveau sonore n'a jamais dépassé le seuil de silence pendant
+   * l'enregistrement de ce segment.
+   *
+   * Vient d'un échec réel : un enregistrement sans son capté a été envoyé à la
+   * transcription, et Whisper a répondu « Thank you » — son hallucination
+   * caractéristique face à une piste muette. L'application a donc payé l'appel
+   * et affiché ce texte comme s'il venait de l'utilisateur.
+   *
+   * Un segment marqué ainsi n'est pas transcrit : on affiche qu'aucun son n'a
+   * été détecté, ce qui est vrai, plutôt qu'une phrase inventée. L'audio est
+   * conservé — la détection peut se tromper, et c'est réversible.
+   */
+  silent?: boolean;
+  /**
    * Onglet qui a réservé ce segment pour l'uploader ou le transcrire, et
    * quand. Sans cette réservation, deux onglets ouverts sur la même note
    * traitent le même segment en parallèle : l'audio est uploadé deux fois et
