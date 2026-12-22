@@ -6,10 +6,12 @@ import type { NoteStore } from "@/types/notes";
 
 import { DEFAULT_BASE_DELAY_MS } from "./backoff";
 import { ApiRequestError } from "./errors";
+import { computeNoteProgress } from "./noteRollup";
 import {
   ABANDONED_ATTEMPTS,
   collectQueueItems,
   isSegmentClaimAvailable,
+  SILENT_PROVIDER,
   UploadQueue,
   type QueueSegmentContext,
   type TranscribeSegmentFn,
@@ -1300,5 +1302,152 @@ describe("renoncement persisté", () => {
     await reloaded.start();
     expect(transcribe.mock.calls.length).toBeGreaterThan(before);
     reloaded.stop();
+  });
+});
+
+describe("UploadQueue — segment muet", () => {
+  async function append(store: NoteStore, noteId: string, seq: number, silent: boolean) {
+    return store.appendSegment({
+      noteId,
+      seq,
+      blob: new Blob(["a"]),
+      mimeType: "audio/webm",
+      durationMs: 1000,
+      silent,
+    });
+  }
+
+  function makeQueue(store: NoteStore, isOnline: () => boolean = () => true) {
+    const uploadSegment = immediateUpload();
+    const transcribeSegment = immediateTranscribe();
+    const queue = new UploadQueue({ store, uploadSegment, transcribeSegment, isOnline });
+    return { queue, uploadSegment, transcribeSegment };
+  }
+
+  it("n'appelle ni upload ni transcription, et atteint quand même done", async () => {
+    const store = createMemoryNoteStore();
+    const note = await makeProcessingNote(store);
+    await append(store, note.id, 0, true);
+    const { queue, uploadSegment, transcribeSegment } = makeQueue(store);
+
+    await queue.start();
+
+    expect(uploadSegment).toHaveBeenCalledTimes(0);
+    expect(transcribeSegment).toHaveBeenCalledTimes(0);
+    const segment = await firstSegment(store, note.id);
+    expect(segment.status).toBe("done");
+    expect(segment.silent).toBe(true);
+    expect(segment.blob.size).toBeGreaterThan(0);
+    expect(await store.listTranscripts(note.id)).toMatchObject([
+      { seq: 0, text: "", provider: SILENT_PROVIDER },
+    ]);
+    expect(queue.getSnapshot()).toMatchObject({ pendingCount: 0, globalStatus: "idle" });
+  });
+
+  it("une note entièrement muette se termine, comptée comme traitée", async () => {
+    const store = createMemoryNoteStore();
+    const note = await makeProcessingNote(store);
+    await append(store, note.id, 0, true);
+    await append(store, note.id, 1, true);
+
+    await makeQueue(store).queue.start();
+
+    expect(await store.getNote(note.id)).toMatchObject({ status: "done", text: "" });
+    expect(computeNoteProgress(await store.listSegments(note.id))).toMatchObject({
+      total: 2,
+      uploadedCount: 2,
+      transcribedCount: 2,
+    });
+  });
+
+  it("n'envoie que les passages sonores d'une note mélangée", async () => {
+    const store = createMemoryNoteStore();
+    const note = await makeProcessingNote(store);
+    await append(store, note.id, 0, true);
+    await append(store, note.id, 1, false);
+    const { queue, uploadSegment, transcribeSegment } = makeQueue(store);
+
+    await queue.start();
+
+    expect(uploadSegment).toHaveBeenCalledTimes(1);
+    expect(transcribeSegment).toHaveBeenCalledTimes(1);
+    expect(await store.getNote(note.id)).toMatchObject({ status: "done", text: "texte 1" });
+  });
+
+  it("se termine hors ligne, sans toucher aux passages sonores", async () => {
+    const store = createMemoryNoteStore();
+    const note = await makeProcessingNote(store);
+    await append(store, note.id, 0, true);
+    await append(store, note.id, 1, false);
+    const { queue, uploadSegment } = makeQueue(store, () => false);
+
+    await queue.start();
+
+    expect(uploadSegment).toHaveBeenCalledTimes(0);
+    const segments = await store.listSegments(note.id);
+    expect(segments.map((s) => s.status)).toEqual(["done", "local"]);
+  });
+
+  it("forceTranscribe relance réellement l'envoi, une seule fois", async () => {
+    const store = createMemoryNoteStore();
+    const note = await makeProcessingNote(store);
+    const segment = await append(store, note.id, 0, true);
+    const { queue, uploadSegment, transcribeSegment } = makeQueue(store);
+    await queue.start();
+
+    await Promise.all([queue.forceTranscribe(segment.id), queue.forceTranscribe(segment.id)]);
+    await queue.forceTranscribe(segment.id);
+
+    expect(uploadSegment).toHaveBeenCalledTimes(1);
+    expect(transcribeSegment).toHaveBeenCalledTimes(1);
+    expect(await firstSegment(store, note.id)).toMatchObject({ status: "done", silent: false });
+    expect(await store.getNote(note.id)).toMatchObject({ status: "done", text: "texte 0" });
+  });
+
+  it("forceTranscribe hors ligne remet le passage en attente, compteur à zéro", async () => {
+    const store = createMemoryNoteStore();
+    const note = await makeProcessingNote(store);
+    const segment = await append(store, note.id, 0, true);
+    await store.updateSegment(segment.id, { status: "done", attempts: 3 });
+    const { queue } = makeQueue(store, () => false);
+    await queue.start();
+
+    await queue.forceTranscribe(segment.id);
+
+    expect(await firstSegment(store, note.id)).toMatchObject({
+      status: "local",
+      silent: false,
+      attempts: 0,
+    });
+    expect((await store.getNote(note.id))?.status).toBe("processing");
+  });
+
+  it("forceTranscribe pendant le saut n'est pas écrasé par lui", async () => {
+    const base = createMemoryNoteStore();
+    let openGate = () => {};
+    const gate = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    const store: NoteStore = {
+      ...base,
+      async putTranscript(transcript) {
+        if (transcript.provider === SILENT_PROVIDER) await gate;
+        await base.putTranscript(transcript);
+      },
+    };
+    const note = await makeProcessingNote(store);
+    const segment = await append(store, note.id, 0, true);
+    const { queue, transcribeSegment } = makeQueue(store);
+    const started = queue.start();
+    await flushMicrotasks();
+
+    const forced = queue.forceTranscribe(segment.id);
+    await flushMicrotasks();
+    openGate();
+    await Promise.all([started, forced]);
+
+    expect(transcribeSegment).toHaveBeenCalledTimes(1);
+    expect(await firstSegment(store, note.id)).toMatchObject({ status: "done", silent: false });
+    expect((await store.listTranscripts(note.id))[0]?.text).toBe("texte 0");
   });
 });

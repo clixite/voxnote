@@ -84,9 +84,15 @@ export interface NoteProgress {
  * déjà le signal dont `queue.ts` se sert pour décider de sauter l'upload à
  * la reprise : une seule source de vérité plutôt que deux listes à tenir
  * synchronisées.
+ *
+ * Exception : un segment muet traité n'a pas de `blobUrl` et n'en aura jamais.
+ * Il n'a rien à envoyer, donc il compte, sinon le compteur resterait
+ * éternellement incomplet.
  */
 export function computeNoteProgress(segments: Segment[]): NoteProgress {
-  const uploadedCount = segments.filter((s) => Boolean(s.blobUrl)).length;
+  const uploadedCount = segments.filter(
+    (s) => Boolean(s.blobUrl) || (s.silent === true && s.status === "done"),
+  ).length;
   const transcribedCount = segments.filter((s) => s.status === "done").length;
   const errorSegments = segments
     .filter((s) => s.status === "error")

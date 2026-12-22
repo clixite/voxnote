@@ -25,6 +25,11 @@
  * même chemin de blob, sans risque) ; un segment `uploaded`, `transcribing`,
  * ou `error` AVEC `blobUrl` ne reprend qu'à la transcription.
  *
+ * Segment muet (`Segment.silent`) : ni upload ni transcription. La file écrit
+ * un transcript vide et passe le segment en `done`, sans réseau, donc aussi
+ * hors ligne. L'audio reste sur l'appareil ; `forceTranscribe` revient sur la
+ * détection.
+ *
  * Renoncement durable : un échec définitif est écrit en base avec
  * `attempts = ABANDONED_ATTEMPTS`. Sans lui, `retryState` (en mémoire) serait
  * vide au chargement suivant et le segment rejoué, donc refacturé, à chaque
@@ -91,6 +96,8 @@ export interface QueueSegmentContext {
   durationMs: number;
   lang: LangSetting;
   blobUrl?: string;
+  /** Instantané : relu dans le store avant de sauter le segment (voir `skipSilent`). */
+  silent?: boolean;
   /** Tentatives d'upload déjà effectuées pour ce segment (`Segment.attempts`). */
   attempts: number;
   /**
@@ -161,6 +168,9 @@ export interface UploadQueueOptions {
  * (voir le commentaire de tête). Négative : aucun comptage réel ne la produit.
  */
 export const ABANDONED_ATTEMPTS = -1;
+
+/** `Transcript.provider` d'un segment muet : aucun provider n'a été appelé. */
+export const SILENT_PROVIDER = "silence";
 
 const DEFAULT_CONCURRENCY = 3;
 const DEFAULT_MAX_AMBIGUOUS_ATTEMPTS = 5;
@@ -237,6 +247,7 @@ function toContext(segment: Segment, note: Note): QueueSegmentContext {
     durationMs: segment.durationMs,
     lang: note.lang,
     blobUrl: segment.blobUrl,
+    silent: segment.silent,
     attempts: segment.attempts,
     claimedBy: segment.claimedBy,
     claimedAt: segment.claimedAt,
@@ -308,6 +319,9 @@ export class UploadQueue {
   private readonly inFlight = new Set<string>();
   private readonly retryState = new Map<string, RetryBookkeeping>();
   private readonly forcedNow = new Set<string>();
+  /** Sauts de segments muets en cours, et annulations de saut en cours (voir `forceTranscribe`). */
+  private readonly silentSkips = new Map<string, Promise<void>>();
+  private readonly forcing = new Map<string, Promise<void>>();
 
   private wakeTimer: ReturnType<typeof setTimeout> | undefined;
   private tickPromise: Promise<void> | null = null;
@@ -426,6 +440,51 @@ export class UploadQueue {
     this.retryState.delete(segmentId);
     this.forcedNow.add(segmentId);
     if (this.running) await this.tick();
+  }
+
+  /**
+   * Passe outre la détection de silence : `silent` repasse à faux, le segment
+   * repart en attente avec un compteur de tentatives neuf, et la file est
+   * réveillée. Sans effet si le segment n'est pas (ou plus) muet : un second
+   * clic ne doit pas facturer une seconde transcription.
+   *
+   * La promesse se résout après la passe de la file ; elle rejette si le
+   * stockage refuse l'écriture.
+   */
+  forceTranscribe(segmentId: string): Promise<void> {
+    const pending = this.forcing.get(segmentId);
+    if (pending) return pending;
+
+    const run = this.unmarkSilent(segmentId)
+      .finally(() => this.forcing.delete(segmentId))
+      .then(() => (this.running ? this.tick() : undefined));
+    this.forcing.set(segmentId, run);
+    return run;
+  }
+
+  private async unmarkSilent(segmentId: string): Promise<void> {
+    // Un saut déjà lancé finit d'abord, sinon son `done` écraserait la reprise.
+    await this.silentSkips.get(segmentId);
+
+    for (const note of await this.store.listNotes()) {
+      const segments = await this.store.listSegments(note.id);
+      const segment = segments.find((s) => s.id === segmentId);
+      if (!segment) continue;
+      if (!segment.silent) return;
+
+      await this.store.updateSegment(segmentId, {
+        silent: false,
+        status: segment.blobUrl ? "uploaded" : "local",
+        attempts: 0,
+        error: undefined,
+      });
+      this.retryState.delete(segmentId);
+      this.forcedNow.add(segmentId);
+      // La note repasse « en cours » tout de suite, même hors ligne.
+      await this.syncNote(note.id);
+      this.emit();
+      return;
+    }
   }
 
   /**
@@ -579,14 +638,7 @@ export class UploadQueue {
         return;
       }
 
-      if (!this.isOnline()) {
-        // Rien à programmer hors-ligne : l'écouteur 'online' du hook appelle
-        // wake() dès le retour du réseau. Ne rien tenter maintenant, ce
-        // serait un échec réseau garanti consommant une tentative pour rien.
-        this.emit();
-        return;
-      }
-
+      const online = this.isOnline();
       const now = this.now();
       const ready: QueueSegmentContext[] = [];
       let earliestWaitAt: number | undefined;
@@ -594,6 +646,10 @@ export class UploadQueue {
       for (const item of items) {
         // Compté comme en attente, jamais sélectionné.
         if (this.cancellations.isCancelled(item.noteId)) continue;
+        // Hors ligne, seuls les segments muets avancent. Pour les autres, rien à
+        // programmer : l'écouteur 'online' du hook appelle wake(), et tenter
+        // maintenant consommerait une tentative sur un échec garanti.
+        if (!online && !item.silent) continue;
         const forced = this.forcedNow.has(item.segmentId);
         const dueAt = forced
           ? 0
@@ -759,6 +815,8 @@ export class UploadQueue {
   private async runItem(item: QueueSegmentContext & { signal: AbortSignal }): Promise<void> {
     const { signal } = item;
     try {
+      if (item.silent) return await this.skipSilent(item);
+
       let blobUrl = item.blobUrl;
       if (!blobUrl) {
         await this.store.updateSegment(item.segmentId, {
@@ -815,6 +873,38 @@ export class UploadQueue {
     } finally {
       this.emit();
     }
+  }
+
+  /** Termine un segment muet sans rien envoyer. */
+  private skipSilent(item: QueueSegmentContext): Promise<void> {
+    // Une annulation du marquage est en cours : ne rien écrire par-dessus.
+    if (this.forcing.has(item.segmentId)) return this.release(item.segmentId);
+
+    const work = (async () => {
+      // `item` est un instantané : le marquage a pu être levé depuis.
+      const segments = await this.store.listSegments(item.noteId);
+      if (!segments.find((s) => s.id === item.segmentId)?.silent) {
+        return this.release(item.segmentId);
+      }
+      await this.store.putTranscript({
+        noteId: item.noteId,
+        seq: item.seq,
+        text: "",
+        provider: SILENT_PROVIDER,
+        createdAt: this.now(),
+      });
+      await this.store.updateSegment(item.segmentId, { status: "done", error: undefined });
+      await this.release(item.segmentId);
+      this.retryState.delete(item.segmentId);
+      await this.syncNote(item.noteId);
+    })();
+
+    // Enregistré avant tout `await` de l'appelant ; l'erreur reste traitée par `runItem`.
+    this.silentSkips.set(
+      item.segmentId,
+      work.catch(() => {}).finally(() => this.silentSkips.delete(item.segmentId)),
+    );
+    return work;
   }
 
   /**
