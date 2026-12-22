@@ -67,7 +67,19 @@ export interface Segment {
   blobUrl?: string;
   /** Message d'erreur en français, affichable tel quel à l'utilisateur. */
   error?: string;
-  /** Nombre de tentatives d'upload déjà effectuées. */
+  /**
+   * Nombre de tentatives d'upload déjà effectuées.
+   *
+   * La valeur **-1** (`ABANDONED_ATTEMPTS` dans `src/lib/upload/`) signifie
+   * « on a renoncé » : erreur non réessayable, ou plafond de tentatives
+   * atteint. Elle est persistée précisément pour que ce renoncement survive à
+   * un rechargement — sans quoi un segment qui ne réussira jamais est retenté
+   * à chaque ouverture de l'app, et facturé à chaque fois.
+   *
+   * Renoncer n'empêche pas une reprise **explicite** par l'utilisateur via
+   * « Réessayer » : on ne réessaie plus tout seul, on réessaie encore sur
+   * demande.
+   */
   attempts: number;
   /**
    * Onglet qui a réservé ce segment pour l'uploader ou le transcrire, et
