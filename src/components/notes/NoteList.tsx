@@ -8,6 +8,7 @@ import {
   readActiveRecordingMarker,
 } from "@/components/activeRecordingMarker";
 import { createDeleteNote, type DeleteNoteFn } from "@/components/deleteNote";
+import { useSharedUploadQueue } from "@/components/UploadQueueSection";
 import { createIndexedDbNoteStore } from "@/lib/store/indexeddb";
 import type { Note, NoteStore } from "@/types/notes";
 
@@ -16,11 +17,14 @@ import NoteListItem from "./NoteListItem";
 
 /** Lignes affichées d'un coup : borne aussi le nombre de segments lus. */
 export const NOTES_PAGE_SIZE = 30;
+/** Cadence de relecture tant qu'une note n'est pas terminée. */
+export const NOTES_POLL_MS = 3000;
 
 export interface NoteListProps {
   /** Injectables pour les tests ; par défaut IndexedDB et la suppression réelle. */
   store?: NoteStore;
   deleteNote?: DeleteNoteFn;
+  pollMs?: number;
 }
 
 interface Snapshot {
@@ -29,6 +33,7 @@ interface Snapshot {
 }
 
 export default function NoteList(props: NoteListProps) {
+  const pollMs = props.pollMs ?? NOTES_POLL_MS;
   const [fallbackStore] = useState<NoteStore>(() => props.store ?? createIndexedDbNoteStore());
   const store = props.store ?? fallbackStore;
   const deleteNoteFn = useMemo(
@@ -42,18 +47,26 @@ export default function NoteList(props: NoteListProps) {
   const [segmentCounts, setSegmentCounts] = useState<Record<string, number>>({});
   const [announcement, setAnnouncement] = useState("");
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const loadSequenceRef = useRef(0);
+  const deletedIdsRef = useRef(new Set<string>());
 
-  const load = useCallback(
-    () =>
-      store.listNotes().then(
-        (notes) => {
-          setSnapshot({ notes, liveNoteId: getNoteRecordingElsewhere() });
-          setLoadFailed(false);
-        },
-        () => setLoadFailed(true),
-      ),
-    [store],
-  );
+  const load = useCallback(() => {
+    const sequence = ++loadSequenceRef.current;
+    return store.listNotes().then(
+      (notes) => {
+        // Une lecture plus récente est partie entre-temps : celle-ci est périmée.
+        if (sequence !== loadSequenceRef.current) return;
+        setSnapshot({
+          notes: notes.filter((note) => !deletedIdsRef.current.has(note.id)),
+          liveNoteId: getNoteRecordingElsewhere(),
+        });
+        setLoadFailed(false);
+      },
+      () => {
+        if (sequence === loadSequenceRef.current) setLoadFailed(true);
+      },
+    );
+  }, [store]);
 
   // Relit au retour sur l'onglet : un autre onglet a pu faire avancer les notes.
   useEffect(() => {
@@ -69,18 +82,38 @@ export default function NoteList(props: NoteListProps) {
     };
   }, [load]);
 
-  // Le contrat n'offre pas de comptage : `listSegments` est le seul moyen. On
-  // ne le fait que pour les lignes affichées, une à la fois, et on ne garde
-  // que le nombre — jamais les blobs.
+  // La file avance pendant qu'on regarde la liste. Son avancement déclenche une
+  // relecture immédiate...
+  const queue = useSharedUploadQueue()?.queue;
+  const pendingCount = queue?.pendingCount;
+  const globalStatus = queue?.globalStatus;
+  useEffect(() => {
+    if (pendingCount !== undefined) void load();
+  }, [load, pendingCount, globalStatus]);
+
+  // ... et la relecture périodique couvre ce qu'elle ne signale pas : file en
+  // pause, autre onglet, note assemblée après le dernier compte.
+  const unsettled = snapshot?.notes.some((note) => note.status !== "done") ?? false;
+  useEffect(() => {
+    if (!unsettled) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, pollMs);
+    return () => clearInterval(timer);
+  }, [load, unsettled, pollMs]);
+
+  // Nombre de segments des seules lignes affichées, sans charger les blobs.
   useEffect(() => {
     if (!snapshot) return;
     let cancelled = false;
     async function countSegments(notes: Note[]) {
       for (const note of notes) {
         try {
-          const { length } = await store.listSegments(note.id);
+          const count = await store.countSegments(note.id);
           if (cancelled) return;
-          setSegmentCounts((counts) => ({ ...counts, [note.id]: length }));
+          setSegmentCounts((counts) =>
+            counts[note.id] === count ? counts : { ...counts, [note.id]: count },
+          );
         } catch {
           // La ligne reste utilisable sans son nombre de segments.
         }
@@ -103,6 +136,7 @@ export default function NoteList(props: NoteListProps) {
   }
 
   function handleDeleted(noteId: string) {
+    deletedIdsRef.current.add(noteId);
     setSnapshot(
       (current) =>
         current && { ...current, notes: current.notes.filter((note) => note.id !== noteId) },
@@ -132,7 +166,7 @@ export default function NoteList(props: NoteListProps) {
         {announcement}
       </div>
 
-      {loadFailed && (
+      {loadFailed && !notes && (
         <div
           role="alert"
           className="flex flex-col gap-3 rounded-lg border border-red-500/60 bg-red-500/10 p-4 text-sm text-red-200"

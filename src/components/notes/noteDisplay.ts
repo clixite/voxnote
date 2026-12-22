@@ -37,7 +37,7 @@ const DISPLAY = {
   processing: {
     label: "Envoi ou transcription à terminer",
     icon: "…",
-    hint: "Ça avance quand l'écran d'enregistrement est ouvert.",
+    hint: "Ça avance tout seul tant que VoxNote est ouverte.",
     emptyText: "Texte pas encore prêt",
     className: "border-violet-400/60 text-violet-200",
   },
@@ -51,14 +51,14 @@ const DISPLAY = {
   partial: {
     label: "Partielle",
     icon: "◐",
-    hint: "Une partie du texte manque.",
+    hint: "Une partie du texte manque. Ouvre la note pour réessayer.",
     emptyText: "Texte incomplet",
     className: "border-amber-400/60 text-amber-200",
   },
   error: {
     label: "En erreur",
     icon: "!",
-    hint: "Le texte n'a pas pu être obtenu.",
+    hint: "Le texte n'a pas pu être obtenu. Ouvre la note pour réessayer.",
     emptyText: "Transcription impossible",
     className: "border-red-400/60 text-red-200",
   },

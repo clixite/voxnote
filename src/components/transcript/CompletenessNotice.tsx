@@ -1,5 +1,3 @@
-import Link from "next/link";
-
 import type { Completeness } from "./transcript";
 
 export interface CompletenessNoticeProps {
@@ -34,15 +32,7 @@ export default function CompletenessNotice({ completeness, textEdited }: Complet
       {textEdited && (
         <p>Tu as modifié le texte : les passages transcrits ensuite n&apos;y seront pas ajoutés.</p>
       )}
-      {(pending > 0 || failed > 0) && (
-        <p>
-          L&apos;envoi avance depuis{" "}
-          <Link href="/" className="font-medium underline">
-            l&apos;écran d&apos;accueil
-          </Link>
-          .
-        </p>
-      )}
+      {pending > 0 && <p>L&apos;envoi avance tout seul tant que VoxNote reste ouverte.</p>}
     </div>
   );
 }

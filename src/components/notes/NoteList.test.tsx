@@ -77,10 +77,12 @@ describe("NoteList", () => {
   it("ne lit les segments que des lignes affichées, puis révèle la suite", async () => {
     const store = createMemoryNoteStore();
     for (let i = 0; i < NOTES_PAGE_SIZE + 2; i++) await addNote(store, day(1) + i);
+    const countSegments = vi.spyOn(store, "countSegments");
     const listSegments = vi.spyOn(store, "listSegments");
     render(<NoteList store={store} />);
 
-    await waitFor(() => expect(listSegments).toHaveBeenCalledTimes(NOTES_PAGE_SIZE));
+    await waitFor(() => expect(countSegments).toHaveBeenCalledTimes(NOTES_PAGE_SIZE));
+    expect(listSegments).not.toHaveBeenCalled();
     expect(screen.getAllByRole("listitem")).toHaveLength(NOTES_PAGE_SIZE);
 
     fireEvent.click(screen.getByRole("button", { name: /afficher plus de notes \(2/i }));
@@ -151,6 +153,37 @@ describe("NoteList", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/autre onglet/);
     expect(deleteNote).not.toHaveBeenCalled();
+  });
+
+  it("suit une note qui se termine pendant que la liste est affichée", async () => {
+    const store = createMemoryNoteStore();
+    const note = await addNote(store, day(1), { status: "processing" });
+    render(<NoteList store={store} pollMs={10} />);
+    expect(await screen.findByRole("link", { name: /transcription à terminer/ })).toBeVisible();
+
+    await store.updateNote(note.id, { status: "done", text: "compte rendu prêt" });
+
+    expect(
+      await screen.findByRole("link", { name: /compte rendu prêt.*État : Terminée/ }),
+    ).toBeVisible();
+  });
+
+  it("cesse de relire la base quand toutes les notes sont terminées", async () => {
+    const store = createMemoryNoteStore();
+    await addNote(store, day(1), { text: "finie" });
+    const listNotes = vi.spyOn(store, "listNotes");
+    render(<NoteList store={store} pollMs={5} />);
+    await screen.findByRole("link", { name: /finie/ });
+
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(listNotes).toHaveBeenCalledTimes(1);
+  });
+
+  it("ne dit plus que l'écran d'enregistrement doit rester ouvert", async () => {
+    const store = createMemoryNoteStore();
+    await addNote(store, day(1), { status: "processing" });
+    render(<NoteList store={store} />);
+    expect(await screen.findByText("Ça avance tout seul tant que VoxNote est ouverte.")).toBeVisible();
   });
 
   it("propose de réessayer si la lecture locale échoue", async () => {

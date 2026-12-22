@@ -103,6 +103,16 @@ describe("NoteView", () => {
     await waitFor(async () => expect((await store.getNote(noteId))?.text).toBe("dernière frappe"));
   });
 
+  it("ne renvoie plus vers l'accueil pour faire avancer l'envoi", async () => {
+    const { store, noteId } = await seed([{ seq: 0, status: "transcribing" }]);
+    render(<NoteView noteId={noteId} store={store} />);
+    await textbox();
+    expect(screen.getByTestId("incomplete-notice").textContent).toMatch(
+      /avance tout seul tant que VoxNote reste ouverte/,
+    );
+    expect(screen.queryByRole("link", { name: /accueil/i })).toBeNull();
+  });
+
   it("signale un échec d'enregistrement", async () => {
     const { store, noteId } = await seed([{ seq: 0, text: "brut" }]);
     vi.spyOn(store, "updateNote").mockRejectedValue(new Error("quota"));
