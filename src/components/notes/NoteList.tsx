@@ -1,0 +1,189 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import {
+  clearActiveRecordingMarker,
+  readActiveRecordingMarker,
+} from "@/components/activeRecordingMarker";
+import { createDeleteNote, type DeleteNoteFn } from "@/components/deleteNote";
+import { createIndexedDbNoteStore } from "@/lib/store/indexeddb";
+import type { Note, NoteStore } from "@/types/notes";
+
+import { getNoteRecordingElsewhere } from "./liveRecording";
+import NoteListItem from "./NoteListItem";
+
+/** Lignes affichées d'un coup : borne aussi le nombre de segments lus. */
+export const NOTES_PAGE_SIZE = 30;
+
+export interface NoteListProps {
+  /** Injectables pour les tests ; par défaut IndexedDB et la suppression réelle. */
+  store?: NoteStore;
+  deleteNote?: DeleteNoteFn;
+}
+
+interface Snapshot {
+  notes: Note[];
+  liveNoteId: string | undefined;
+}
+
+export default function NoteList(props: NoteListProps) {
+  const [fallbackStore] = useState<NoteStore>(() => props.store ?? createIndexedDbNoteStore());
+  const store = props.store ?? fallbackStore;
+  const deleteNoteFn = useMemo(
+    () => props.deleteNote ?? createDeleteNote(store),
+    [props.deleteNote, store],
+  );
+
+  const [snapshot, setSnapshot] = useState<Snapshot | undefined>(undefined);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(NOTES_PAGE_SIZE);
+  const [segmentCounts, setSegmentCounts] = useState<Record<string, number>>({});
+  const [announcement, setAnnouncement] = useState("");
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
+  const load = useCallback(
+    () =>
+      store.listNotes().then(
+        (notes) => {
+          setSnapshot({ notes, liveNoteId: getNoteRecordingElsewhere() });
+          setLoadFailed(false);
+        },
+        () => setLoadFailed(true),
+      ),
+    [store],
+  );
+
+  // Relit au retour sur l'onglet : un autre onglet a pu faire avancer les notes.
+  useEffect(() => {
+    void load();
+    const refresh = () => {
+      if (document.visibilityState === "visible") void load();
+    };
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [load]);
+
+  // Le contrat n'offre pas de comptage : `listSegments` est le seul moyen. On
+  // ne le fait que pour les lignes affichées, une à la fois, et on ne garde
+  // que le nombre — jamais les blobs.
+  useEffect(() => {
+    if (!snapshot) return;
+    let cancelled = false;
+    async function countSegments(notes: Note[]) {
+      for (const note of notes) {
+        try {
+          const { length } = await store.listSegments(note.id);
+          if (cancelled) return;
+          setSegmentCounts((counts) => ({ ...counts, [note.id]: length }));
+        } catch {
+          // La ligne reste utilisable sans son nombre de segments.
+        }
+      }
+    }
+    void countSegments(snapshot.notes.slice(0, visibleCount));
+    return () => {
+      cancelled = true;
+    };
+  }, [store, snapshot, visibleCount]);
+
+  async function handleDelete(noteId: string) {
+    // Revérifié au moment de confirmer : un autre onglet a pu reprendre la note.
+    if (getNoteRecordingElsewhere() === noteId) {
+      throw new Error(
+        "Cette note est en cours d'enregistrement dans un autre onglet. Arrête-le d'abord.",
+      );
+    }
+    await deleteNoteFn(noteId);
+  }
+
+  function handleDeleted(noteId: string) {
+    setSnapshot(
+      (current) =>
+        current && { ...current, notes: current.notes.filter((note) => note.id !== noteId) },
+    );
+    if (readActiveRecordingMarker()?.noteId === noteId) clearActiveRecordingMarker();
+    setAnnouncement("Note supprimée.");
+    // La ligne disparaît avec le bouton focalisé : on replace le focus.
+    headingRef.current?.focus();
+  }
+
+  const notes = snapshot?.notes;
+
+  return (
+    <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-4 py-6">
+      <Link
+        href="/"
+        className="flex min-h-14 items-center self-start rounded-full border border-slate-600 px-5 text-sm font-medium text-slate-200 hover:bg-slate-800"
+      >
+        <span aria-hidden="true">←&nbsp;</span>
+        Enregistrer une note
+      </Link>
+      <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-semibold tracking-tight">
+        Mes notes
+      </h1>
+
+      <div aria-live="polite" className="sr-only">
+        {announcement}
+      </div>
+
+      {loadFailed && (
+        <div
+          role="alert"
+          className="flex flex-col gap-3 rounded-lg border border-red-500/60 bg-red-500/10 p-4 text-sm text-red-200"
+        >
+          <p>Impossible de lire tes notes sur cet appareil.</p>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="min-h-14 rounded-full border border-red-400 px-4 font-medium"
+          >
+            Réessayer
+          </button>
+        </div>
+      )}
+
+      {!notes && !loadFailed && <p className="text-slate-400">Chargement de tes notes…</p>}
+
+      {notes?.length === 0 && (
+        <div className="rounded-2xl border border-slate-700 bg-slate-900 p-6 text-center">
+          <p className="text-lg font-medium">Tu n&apos;as pas encore de note.</p>
+          <p className="mt-2 text-sm text-slate-300">
+            Reviens à l&apos;écran d&apos;enregistrement, touche « Enregistrer » et parle. Ta note
+            apparaîtra ici.
+          </p>
+        </div>
+      )}
+
+      {notes && notes.length > 0 && (
+        <ul aria-label="Notes, de la plus récente à la plus ancienne" className="flex flex-col gap-3">
+          {notes.slice(0, visibleCount).map((note) => (
+            <NoteListItem
+              key={note.id}
+              note={note}
+              segmentCount={segmentCounts[note.id]}
+              isRecordingLive={snapshot?.liveNoteId === note.id}
+              onDelete={handleDelete}
+              onDeleted={handleDeleted}
+            />
+          ))}
+        </ul>
+      )}
+
+      {notes && notes.length > visibleCount && (
+        <button
+          type="button"
+          onClick={() => setVisibleCount((count) => count + NOTES_PAGE_SIZE)}
+          className="min-h-14 rounded-full border border-slate-600 px-5 text-sm font-medium text-slate-200 hover:bg-slate-800"
+        >
+          Afficher plus de notes ({notes.length - visibleCount} restantes)
+        </button>
+      )}
+    </div>
+  );
+}
