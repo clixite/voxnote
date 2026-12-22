@@ -330,6 +330,28 @@ describe("RecorderScreen — aucune note ne reste muette", () => {
 });
 
 describe("RecorderScreen", () => {
+  it("demande confirmation avant de quitter, seulement pendant une session", async () => {
+    setSupported("audio/webm;codecs=opus");
+    renderScreen(createFakeNoteStore(), {
+      getUserMedia: async () => createFakeMediaStream(),
+      isTypeSupported: (t) => FakeMediaRecorder.isTypeSupported(t),
+      createMediaRecorder: fakeMediaRecorderFactory(),
+    });
+    const leaving = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(leaving()).toBe(false);
+
+    await act(async () => screen.getByRole("button", { name: /^enregistrer$/i }).click());
+    await waitFor(() => expect(leaving()).toBe(true));
+    await act(async () => screen.getByRole("button", { name: /pause/i }).click());
+    expect(leaving()).toBe(true);
+    await act(async () => screen.getByRole("button", { name: /arrêter/i }).click());
+    await waitFor(() => expect(leaving()).toBe(false));
+  });
+
   afterEach(() => {
     window.localStorage.clear();
     vi.useRealTimers();

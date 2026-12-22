@@ -229,6 +229,20 @@ export default function RecorderScreen(props: RecorderScreenProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- relancé quand le signalement change, pas à chaque rendu
   }, [recordingElsewhere]);
 
+  // Le segment en cours (jusqu'à 5 minutes) n'est qu'en mémoire : on demande
+  // confirmation avant de fermer ou recharger, seulement pendant une session.
+  const isSessionActive = recorder.state === "recording" || recorder.state === "paused";
+  useEffect(() => {
+    if (!isSessionActive) return;
+    const confirmLeave = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      // Exigé par les navigateurs qui ignorent encore `preventDefault`.
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", confirmLeave);
+    return () => window.removeEventListener("beforeunload", confirmLeave);
+  }, [isSessionActive]);
+
   // Heartbeat : rafraîchit `updatedAt` pendant toute la durée de la session
   // (recording ET paused — un autre onglet ne doit pas croire cette note
   // abandonnée pendant une pause), pour que la détection ci-dessus distingue
@@ -358,7 +372,6 @@ export default function RecorderScreen(props: RecorderScreenProps) {
     closeInterruptedNote(noteId);
   }
 
-  const isSessionActive = recorder.state === "recording" || recorder.state === "paused";
   const showWakeLockBanner =
     isSessionActive && (wakeLock.status === "unsupported" || wakeLock.status === "error");
   const showSegmentStatus = recorder.state !== "idle";
