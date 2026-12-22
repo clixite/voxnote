@@ -17,7 +17,7 @@ export default function CompletenessNotice({ completeness, textEdited }: Complet
   return (
     <div
       data-testid="incomplete-notice"
-      className="rounded-lg border border-amber-400 bg-amber-950 px-4 py-3 text-sm text-amber-100"
+      className="notice tone-warn gap-1"
     >
       <p className="font-semibold">Attention : ce texte est incomplet.</p>
       {total > 0 && (

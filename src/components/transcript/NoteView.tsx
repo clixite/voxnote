@@ -32,8 +32,8 @@ const DEFAULT_POLL_MS = 3000;
 
 function BackLink() {
   return (
-    <Link href="/notes" className="inline-flex min-h-12 items-center self-start text-sm text-sky-300 underline">
-      Retour aux notes
+    <Link href="/notes" className="btn btn-quiet -ml-4 self-start">
+      <span aria-hidden="true">←</span> Retour aux notes
     </Link>
   );
 }
@@ -85,20 +85,26 @@ export default function NoteView({
 
   if (state.phase !== "ready") {
     return (
-      <main className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-4 py-6">
+      <main data-themed className="screen min-h-dvh">
         <BackLink />
-        {state.phase === "loading" && <p>Chargement de la note…</p>}
+        {state.phase === "loading" && (
+          <div className="flex flex-col gap-4">
+            <p className="text-meta text-ink-muted">Chargement de la note…</p>
+            <div aria-hidden="true" className="skeleton h-8 w-2/3" />
+            <div aria-hidden="true" className="skeleton h-64" />
+          </div>
+        )}
         {state.phase === "missing" && (
-          <>
-            <h1 className="text-xl font-semibold">Note introuvable</h1>
-            <p className="text-slate-300">
+          <div className="card flex flex-col gap-2 px-6 py-12 text-center">
+            <h1 className="text-title font-semibold">Note introuvable</h1>
+            <p className="text-body text-ink-muted">
               Cette note n&apos;existe pas sur cet appareil. Elle a peut-être été supprimée, ou créée
               sur un autre appareil.
             </p>
-          </>
+          </div>
         )}
         {state.phase === "error" && (
-          <p role="alert" className="text-red-300">
+          <p role="alert" className="notice tone-danger">
             Impossible de lire cette note. Recharge la page pour réessayer.
           </p>
         )}
@@ -118,60 +124,60 @@ export default function NoteView({
   const readOnly = !completeness.complete && !textEdited && !unlocked;
 
   return (
-    <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-3 px-4 pb-6 pt-4">
+    <main data-themed className="screen min-h-dvh">
       <BackLink />
-      <header>
-        <h1 className="break-words text-xl font-semibold">{displayTitle(note)}</h1>
-        <p className="text-sm text-slate-400">{noteDetails(note)}</p>
+      <header className="flex flex-col gap-1">
+        <h1 className="text-title font-bold break-words">{displayTitle(note)}</h1>
+        <p className="text-meta text-ink-muted">{noteDetails(note)}</p>
       </header>
-
-      <div className="sticky top-0 z-10 -mx-4 bg-slate-950 px-4 py-2">
-        <NoteActions note={note} text={text} complete={completeness.complete} />
-      </div>
 
       <CompletenessNotice completeness={completeness} textEdited={textEdited} />
       <FailedPassages segments={segments} onRetry={queue?.retrySegment} />
 
-      <label htmlFor="transcript" className="text-sm font-medium text-slate-200">
-        Texte de la note
-      </label>
-      {readOnly && (
-        <p id="transcript-help" className="text-sm text-slate-300">
-          {canUnlock
-            ? "Si tu modifies ce texte maintenant, les passages transcrits plus tard n'y seront pas ajoutés."
-            : "Tu pourras modifier le texte quand la transcription sera terminée."}
-        </p>
-      )}
-      {readOnly && canUnlock && (
-        <button
-          type="button"
-          onClick={() => setUnlocked(true)}
-          className="min-h-12 self-start rounded-full border border-slate-500 px-4 text-sm font-medium text-slate-100"
-        >
-          Modifier quand même
-        </button>
-      )}
-      <textarea
-        id="transcript"
-        value={text}
-        readOnly={readOnly}
-        aria-describedby={readOnly ? "transcript-help" : undefined}
-        onChange={(event) => editor.edit(event.target.value)}
-        onBlur={editor.flush}
-        placeholder="Aucun texte pour le moment."
-        className="h-[60dvh] w-full resize-y rounded-lg border border-slate-600 bg-slate-900 p-3 text-base leading-relaxed text-slate-50"
-      />
-      {editor.saveState === "error" ? (
-        <p role="alert" className="text-sm text-red-300">
-          Ta modification n&apos;a pas pu être enregistrée sur cet appareil. Copie le texte pour ne
-          pas le perdre.
-        </p>
-      ) : (
-        <p data-testid="save-state" className="min-h-5 text-sm text-slate-400">
-          {editor.saveState === "saving" && "Enregistrement de ta modification…"}
-          {editor.saveState === "saved" && "Modification enregistrée."}
-        </p>
-      )}
+      {/* Le texte prend toute la hauteur restante : un seul grand espace de lecture. */}
+      <div className="flex flex-1 flex-col gap-2">
+        <label htmlFor="transcript" className="text-meta font-semibold">
+          Texte de la note
+        </label>
+        {readOnly && (
+          <p id="transcript-help" className="text-meta text-ink-muted">
+            {canUnlock
+              ? "Si tu modifies ce texte maintenant, les passages transcrits plus tard n'y seront pas ajoutés."
+              : "Tu pourras modifier le texte quand la transcription sera terminée."}
+          </p>
+        )}
+        {readOnly && canUnlock && (
+          <button type="button" onClick={() => setUnlocked(true)} className="btn btn-secondary self-start">
+            Modifier quand même
+          </button>
+        )}
+        <textarea
+          id="transcript"
+          value={text}
+          readOnly={readOnly}
+          aria-describedby={readOnly ? "transcript-help" : undefined}
+          onChange={(event) => editor.edit(event.target.value)}
+          onBlur={editor.flush}
+          placeholder="Aucun texte pour le moment."
+          className="field read-only:bg-sunken placeholder:text-ink-muted min-h-56 flex-1 basis-64 resize-none leading-7"
+        />
+        {editor.saveState === "error" ? (
+          <p role="alert" className="notice tone-danger">
+            Ta modification n&apos;a pas pu être enregistrée sur cet appareil. Copie le texte pour ne
+            pas le perdre.
+          </p>
+        ) : (
+          <p data-testid="save-state" className="text-meta text-ink-muted min-h-5">
+            {editor.saveState === "saving" && "Enregistrement de ta modification…"}
+            {editor.saveState === "saved" && "Modification enregistrée."}
+          </p>
+        )}
+      </div>
+
+      {/* Copier : au pouce, toujours à l'écran quelle que soit la longueur du texte. */}
+      <div className="dock">
+        <NoteActions note={note} text={text} complete={completeness.complete} />
+      </div>
     </main>
   );
 }

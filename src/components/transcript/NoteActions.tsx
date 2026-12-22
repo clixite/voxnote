@@ -28,8 +28,7 @@ type Feedback =
 const COPY_ERROR_MESSAGE =
   "La copie n'a pas fonctionné. Sélectionne le texte ci-dessous et copie-le à la main.";
 
-const SECONDARY_BUTTON =
-  "min-h-12 rounded-full border border-slate-500 px-3 text-sm font-medium text-slate-100 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50";
+const SECONDARY_BUTTON = "btn btn-secondary px-2";
 
 async function writeClipboard(text: string): Promise<boolean> {
   if (typeof navigator.clipboard?.writeText !== "function") return false;
@@ -87,14 +86,48 @@ export default function NoteActions({ note, text, complete }: NoteActionsProps) 
     setFeedback({ kind: "mail", href, copied, bodyIncluded });
   }
 
+  // Les retours s'affichent au-dessus des boutons : la barre est collée en bas,
+  // Copier ne bouge donc pas sous le pouce quand un message apparaît.
   return (
     <div className="flex flex-col gap-2">
+      {/* Région limitée à la confirmation : rien d'autre n'y est annoncé. */}
+      <p role="status" className="notice tone-ok text-center font-semibold empty:hidden">
+        {feedback.kind === "success" ? feedback.message : ""}
+        {feedback.kind === "mail" &&
+          (feedback.copied
+            ? "Partage direct indisponible ici : le texte est copié."
+            : "Partage direct indisponible ici.")}
+      </p>
+      {feedback.kind === "error" && (
+        <p role="alert" className="notice tone-danger">
+          {feedback.message}
+        </p>
+      )}
+      {feedback.kind === "mail" && (
+        <div className="text-meta flex flex-col items-center gap-1 text-center">
+          <a href={feedback.href} className="link min-h-tap inline-flex items-center px-4 font-semibold">
+            Envoyer par e-mail
+          </a>
+          {!feedback.bodyIncluded && (
+            <p>
+              {feedback.copied
+                ? "Le texte est long : colle-le dans le message."
+                : "Le texte est long et n'a pas pu être copié : utilise l'export .txt et joins le fichier."}
+            </p>
+          )}
+        </div>
+      )}
+
       <button
         type="button"
         onClick={() => void handleCopy()}
         disabled={empty}
-        className="min-h-14 w-full rounded-full bg-sky-400 px-4 text-lg font-semibold text-slate-950 transition hover:bg-sky-300 disabled:cursor-not-allowed disabled:opacity-50"
+        className="btn btn-primary w-full"
       >
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="9" y="9" width="11" height="11" rx="2" />
+          <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+        </svg>
         Copier le texte
       </button>
       <div className="grid grid-cols-3 gap-2">
@@ -122,34 +155,6 @@ export default function NoteActions({ note, text, complete }: NoteActionsProps) 
           Export .md
         </button>
       </div>
-
-      {/* Région limitée à la confirmation : rien d'autre n'y est annoncé. */}
-      <p role="status" className="text-center text-sm font-medium text-emerald-300 empty:hidden">
-        {feedback.kind === "success" ? feedback.message : ""}
-        {feedback.kind === "mail" &&
-          (feedback.copied
-            ? "Partage direct indisponible ici : le texte est copié."
-            : "Partage direct indisponible ici.")}
-      </p>
-      {feedback.kind === "error" && (
-        <p role="alert" className="text-sm text-red-300">
-          {feedback.message}
-        </p>
-      )}
-      {feedback.kind === "mail" && (
-        <div className="flex flex-col items-center gap-1 text-center text-sm text-slate-200">
-          <a href={feedback.href} className="inline-flex min-h-12 items-center px-4 font-medium text-sky-300 underline">
-            Envoyer par e-mail
-          </a>
-          {!feedback.bodyIncluded && (
-            <p>
-              {feedback.copied
-                ? "Le texte est long : colle-le dans le message."
-                : "Le texte est long et n'a pas pu être copié : utilise l'export .txt et joins le fichier."}
-            </p>
-          )}
-        </div>
-      )}
     </div>
   );
 }

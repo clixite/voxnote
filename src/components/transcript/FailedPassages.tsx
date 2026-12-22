@@ -26,7 +26,7 @@ export default function FailedPassages({ segments, onRetry }: FailedPassagesProp
           {failed.map((segment) => (
             <li
               key={segment.id}
-              className="flex flex-col gap-2 rounded-lg border border-red-500/60 bg-red-950 px-4 py-3 text-sm text-red-100"
+              className="notice tone-danger"
             >
               <p>
                 <span className="font-semibold">Passage {segment.seq + 1} : </span>
@@ -40,14 +40,14 @@ export default function FailedPassages({ segments, onRetry }: FailedPassagesProp
                   onRetry?.(segment.id);
                   setAnnouncement(`Nouvel essai lancé pour le passage ${segment.seq + 1}.`);
                 }}
-                className="min-h-14 self-start rounded-full border border-red-400 px-5 font-medium disabled:opacity-60"
+                className="btn btn-secondary self-start"
               >
                 Réessayer
               </button>
             </li>
           ))}
           {!onRetry && (
-            <li className="text-sm text-slate-300">
+            <li className="text-meta text-ink-muted">
               Tu pourras réessayer dès que l&apos;enregistrement dans l&apos;autre onglet sera terminé.
             </li>
           )}
