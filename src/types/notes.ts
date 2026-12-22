@@ -47,6 +47,8 @@ export interface Note {
   text?: string;
   /** Vrai dès que l'utilisateur a modifié le texte à la main. */
   textEdited?: boolean;
+  /** Résumé généré, absent tant qu'aucun n'a été demandé. */
+  summary?: NoteSummary;
 }
 
 export interface Segment {
@@ -95,6 +97,28 @@ export interface Segment {
    */
   claimedBy?: string;
   claimedAt?: number;
+}
+
+/** Les quatre seuls templates de résumé. Quatre utiles valent mieux que douze approximatifs. */
+export type SummaryTemplateId = "reunion" | "entretien" | "idees" | "cours";
+
+/**
+ * Résumé généré pour une note. Vit dans la note, donc disparaît avec elle :
+ * rien de plus à purger côté serveur.
+ */
+export interface NoteSummary {
+  template: SummaryTemplateId;
+  /** Markdown. */
+  text: string;
+  lang: LangSetting;
+  /** Modèle réellement utilisé, pour savoir d'où vient un résumé décevant. */
+  model: string;
+  createdAt: number;
+  /**
+   * Vrai si l'utilisateur l'a retouché. Une régénération ne doit alors jamais
+   * l'écraser sans confirmation — même règle que `textEdited` sur le transcript.
+   */
+  edited?: boolean;
 }
 
 export interface Transcript {

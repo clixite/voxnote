@@ -50,6 +50,16 @@ Dans Nginx Proxy Manager : Proxy Hosts → Add Proxy Host → domaine
 puis onglet SSL → Request a new SSL Certificate avec Force SSL. **Le HTTPS n'est
 pas optionnel** : sans lui le navigateur refuse l'accès au micro.
 
+**Et allonger le délai d'attente du proxy.** Un résumé de réunion longue peut
+prendre plusieurs minutes ; Nginx coupe par défaut à 60 secondes et l'utilisateur
+verrait une erreur alors que le serveur travaille encore. Dans Advanced :
+
+```
+client_max_body_size 26m;
+proxy_read_timeout 300s;
+proxy_send_timeout 300s;
+```
+
 Activer aussi **Websockets Support** : Next.js s'en sert en développement, et
 certaines fonctionnalités futures en dépendront.
 
