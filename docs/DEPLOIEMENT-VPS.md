@@ -30,6 +30,29 @@ plus.
 
 ---
 
+## Attention : le VPS n'est pas vierge
+
+Le pare-feu montre que le serveur héberge déjà **Nginx Proxy Manager** (port 81
+pour son interface) et **Portainer / Cockpit** (9000, 9090, 9443). Nginx Proxy
+Manager occupe donc les ports 80 et 443.
+
+**Installer Caddy casserait les sites existants** : les deux veulent les mêmes
+ports, et le second à démarrer échouerait. VoxNote s'insère donc dans
+l'existant au lieu de le remplacer :
+
+- VoxNote écoute en local sur `127.0.0.1:3000`, sans rien exposer ;
+- Nginx Proxy Manager reçoit `voxnote.clixite.cloud` et le renvoie vers ce port ;
+- le certificat Let's Encrypt est demandé par Nginx Proxy Manager, comme pour
+  les autres domaines du serveur.
+
+Dans Nginx Proxy Manager : Proxy Hosts → Add Proxy Host → domaine
+`voxnote.clixite.cloud`, Forward Hostname `127.0.0.1`, Forward Port `3000`,
+puis onglet SSL → Request a new SSL Certificate avec Force SSL. **Le HTTPS n'est
+pas optionnel** : sans lui le navigateur refuse l'accès au micro.
+
+Activer aussi **Websockets Support** : Next.js s'en sert en développement, et
+certaines fonctionnalités futures en dépendront.
+
 ## Ce qui tourne sur le serveur
 
 ```
@@ -37,10 +60,10 @@ plus.
                           │
                    voxnote.clixite.cloud
                           │
-                    ┌─────▼─────┐
-                    │   Caddy   │  certificat Let's Encrypt automatique
-                    │  :80 :443 │  (HTTPS obligatoire : sans lui, pas de micro)
-                    └─────┬─────┘
+                    ┌───────────────────┐
+                    │ Nginx Proxy Manager│  déjà en place sur ce serveur
+                    │      :80 :443      │  (HTTPS obligatoire : sans lui,
+                    └─────┬──────────────┘   pas d'accès au micro)
                           │ reverse proxy
                     ┌─────▼─────┐
                     │  Next.js  │  systemd, port 3000, utilisateur dédié

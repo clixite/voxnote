@@ -29,7 +29,7 @@ log() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 log "Paquets système"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq curl ca-certificates gnupg git postgresql postgresql-contrib debian-keyring debian-archive-keyring apt-transport-https
+apt-get install -y -qq curl ca-certificates gnupg git postgresql postgresql-contrib iproute2
 
 log "Node.js 22"
 if ! command -v node >/dev/null || [[ "$(node -v)" != v22* ]]; then
@@ -39,14 +39,19 @@ fi
 corepack enable
 corepack prepare pnpm@10 --activate
 
-log "Caddy"
-if ! command -v caddy >/dev/null; then
-  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
-    | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
-    | tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null
-  apt-get update -qq
-  apt-get install -y -qq caddy
+log "Vérification des ports 80 et 443"
+# Ce serveur héberge déjà Nginx Proxy Manager. Installer un second serveur web
+# sur les mêmes ports casserait les sites existants : on ne touche à rien et on
+# se contente d'écouter en local, derrière le proxy déjà en place.
+if ss -lntp 2>/dev/null | grep -qE ':(80|443)\b'; then
+  echo "   Un service occupe déjà 80/443 (Nginx Proxy Manager, sans doute)."
+  echo "   VoxNote écoutera uniquement sur 127.0.0.1:$PORT."
+  echo "   Le routage se configure dans Nginx Proxy Manager (voir docs/DEPLOIEMENT-VPS.md)."
+  REVERSE_PROXY="existant"
+else
+  echo "   Rien n'écoute sur 80/443 : il faudra un proxy inverse."
+  echo "   Configure-le vers 127.0.0.1:$PORT, avec un certificat pour $DOMAIN."
+  REVERSE_PROXY="absent"
 fi
 
 log "Utilisateur et dossiers"
@@ -149,17 +154,8 @@ Persistent=true
 WantedBy=timers.target
 EOF
 
-log "Caddy"
-cat > /etc/caddy/Caddyfile <<EOF
-$DOMAIN {
-	encode zstd gzip
-	reverse_proxy 127.0.0.1:$PORT
-}
-EOF
-
 systemctl daemon-reload
 systemctl enable --now voxnote-purge.timer
-systemctl reload caddy || systemctl restart caddy
 
 cat <<EOF
 
@@ -176,7 +172,16 @@ $(cat "$SSH_DIR/id_ed25519.pub")
    APP_PASSWORD_HASH=  (mot de passe d'accès, haché — voir README)
    GROQ_API_KEY=       (clé de transcription)
 
-3. Lance le premier déploiement :
+3. Dans Nginx Proxy Manager (https://83.228.219.33:81) :
+   Proxy Hosts → Add Proxy Host
+     Domain Names     : $DOMAIN
+     Forward Hostname : 127.0.0.1
+     Forward Port     : $PORT
+     Websockets Support : activé
+   Onglet SSL → Request a new SSL Certificate + Force SSL
+   (sans HTTPS, le navigateur refuse l'accès au microphone)
+
+4. Lance le premier déploiement :
    sudo bash $APP_DIR/scripts/vps-deploy.sh
    (ou, si le code n'est pas encore là, clone-le d'abord :
     sudo -u $APP_USER git clone -b $BRANCH $REPO $APP_DIR)
