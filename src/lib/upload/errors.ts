@@ -40,6 +40,16 @@ export class ApiRequestError extends Error {
   }
 }
 
+export function isApiErrorBody(value: unknown): value is ApiErrorBody {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<ApiErrorBody>;
+  return (
+    typeof candidate.error === "string" &&
+    typeof candidate.message === "string" &&
+    typeof candidate.retryable === "boolean"
+  );
+}
+
 export type RetryTier = "retryable" | "non-retryable" | "ambiguous";
 
 export interface ClassifiedUploadError {

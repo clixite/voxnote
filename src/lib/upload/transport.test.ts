@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiRequestError } from "./errors";
+import { forgetAudioStorageMode } from "./storageMode";
 
 const uploadMock = vi.fn();
 
@@ -21,9 +22,23 @@ describe("blobPathnameFor", () => {
   });
 });
 
-describe("uploadSegmentBlob", () => {
+/** Réponse de la sonde de mode sur un serveur Vercel. */
+function vercelProbeResponse(): Response {
+  return new Response(
+    JSON.stringify({ error: "BAD_REQUEST", message: "indisponible", retryable: false }),
+    { status: 404 },
+  );
+}
+
+describe("uploadSegmentBlob (Vercel)", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(async () => vercelProbeResponse()));
+  });
+
   afterEach(() => {
     uploadMock.mockReset();
+    vi.unstubAllGlobals();
+    forgetAudioStorageMode();
   });
 
   it("téléverse via @vercel/blob/client avec le chemin, l'accès privé et le clientPayload contractuels", async () => {
@@ -162,6 +177,7 @@ describe("annulation", () => {
   afterEach(() => {
     uploadMock.mockReset();
     vi.unstubAllGlobals();
+    forgetAudioStorageMode();
   });
 
   it("transmet le signal à upload() et à la requête de transcription", async () => {
@@ -170,7 +186,9 @@ describe("annulation", () => {
     const fetchMock = vi.fn(async (input: string, init: RequestInit) => {
       void input;
       void init;
-      return new Response("{}", { status: 200 });
+      return input === "/api/transcribe"
+        ? new Response("{}", { status: 200 })
+        : vercelProbeResponse();
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -179,6 +197,6 @@ describe("annulation", () => {
     await transcribeSegmentBlob({ ...common, blobUrl: "https://blob.example/x", lang: "fr" });
 
     expect(uploadMock.mock.calls[0]?.[2]).toMatchObject({ abortSignal: signal });
-    expect(fetchMock.mock.calls[0]?.[1].signal).toBe(signal);
+    expect(fetchMock.mock.calls.at(-1)?.[1].signal).toBe(signal);
   });
 });

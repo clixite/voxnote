@@ -12,19 +12,26 @@ import { createMemoryNoteStore } from "@/lib/store/memory";
 
 import { NoteCancellations } from "./cancellation";
 import { UploadQueue } from "./queue";
+import { forgetAudioStorageMode } from "./storageMode";
 import { uploadSegmentBlob } from "./transport";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  forgetAudioStorageMode();
 });
 
 async function startServer() {
   const received: string[] = [];
   const pendingTokens: ServerResponse[] = [];
   const server = createServer((request, response) => {
-    received.push(`${request.method} ${request.url}`);
     request.resume();
+    if (request.url === "/api/audio/probe/0") {
+      response.statusCode = 404;
+      response.end(JSON.stringify({ error: "BAD_REQUEST", message: "x", retryable: false }));
+      return;
+    }
+    received.push(`${request.method} ${request.url}`);
     if (request.url === "/api/blob/upload-token") {
       pendingTokens.push(response);
       return;
@@ -35,6 +42,11 @@ async function startServer() {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   vi.stubGlobal("location", new URL(url));
+  // Node n'accepte pas les URL relatives : on les résout comme un navigateur.
+  const realFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", (input: string, init?: RequestInit) =>
+    realFetch(new URL(input, url), init),
+  );
   vi.stubEnv("NEXT_PUBLIC_VERCEL_BLOB_API_URL", `${url}/blob`);
 
   return {

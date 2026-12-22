@@ -1,24 +1,23 @@
 /**
  * Implémentations réseau par défaut de la file d'upload (src/lib/upload/queue.ts) :
- * l'upload direct vers Vercel Blob et l'appel à `/api/transcribe`. Isolées ici
- * pour que `queue.ts` reste de la logique pure, injectable en test — voir
- * `UploadQueueOptions.uploadSegment` / `transcribeSegment`.
- *
- * Les routes serveur (`/api/blob/upload-token`, `/api/transcribe`) sont
- * développées en parallèle par `dev-backend` : ce module code contre le
- * contrat figé de `src/types/api.ts`, jamais contre une implémentation.
+ * l'envoi d'un segment (Vercel Blob ou disque du serveur, selon le mode annoncé
+ * à l'exécution, voir `storageMode.ts`) et l'appel à `/api/transcribe`. Isolées
+ * ici pour que `queue.ts` reste de la logique pure, injectable en test — voir
+ * `UploadQueueOptions.uploadSegment` / `transcribeSegment`. Les formes viennent
+ * du contrat figé de `src/types/api.ts`.
  */
 import { upload } from "@vercel/blob/client";
 
-import type {
-  ApiErrorBody,
-  TranscribeRequestBody,
-  TranscribeResponseBody,
-  UploadTokenPayload,
+import {
+  MAX_SEGMENT_BYTES,
+  type TranscribeRequestBody,
+  type TranscribeResponseBody,
+  type UploadTokenPayload,
 } from "@/types/api";
 import type { LangSetting } from "@/types/notes";
 
-import { ApiRequestError } from "./errors";
+import { ApiRequestError, isApiErrorBody } from "./errors";
+import { forgetAudioStorageMode, getAudioStorageMode } from "./storageMode";
 
 export interface SegmentUploadInput {
   noteId: string;
@@ -40,10 +39,72 @@ export function blobPathnameFor(noteId: string, seq: number): string {
 }
 
 /**
- * Téléverse un segment directement vers Vercel Blob via le handshake de jeton
+ * Envoie un segment par le chemin que le serveur attend et renvoie la référence
+ * à repasser telle quelle à `transcribeSegmentBlob`.
+ */
+export async function uploadSegmentBlob(input: SegmentUploadInput): Promise<string> {
+  // Vérifié ici aussi : un corps trop gros peut être coupé en route, ce que le
+  // navigateur voit comme une panne réseau, donc réessayée sans fin.
+  if (input.blob.size > MAX_SEGMENT_BYTES) {
+    throw tooLarge();
+  }
+
+  const mode = await getAudioStorageMode(input.signal);
+  input.signal?.throwIfAborted();
+  if (mode === "local") return uploadSegmentToServer(input);
+
+  try {
+    return await uploadSegmentToVercel(input);
+  } catch (error) {
+    // Le SDK avale la réponse de la route de jeton : impossible de savoir si le
+    // serveur a changé de mode. On le redemandera au prochain essai.
+    forgetAudioStorageMode();
+    throw error;
+  }
+}
+
+function tooLarge(): ApiRequestError {
+  return new ApiRequestError({
+    error: "PAYLOAD_TOO_LARGE",
+    message:
+      "Ce passage est trop volumineux pour être envoyé. Il reste enregistré sur cet appareil.",
+    retryable: false,
+  });
+}
+
+/** Stockage local : le binaire brut part vers notre route, sans jeton. */
+async function uploadSegmentToServer(input: SegmentUploadInput): Promise<string> {
+  const pathname = blobPathnameFor(input.noteId, input.seq);
+  const response = await fetch(`/api/${pathname}`, {
+    method: "PUT",
+    headers: { "content-type": input.mimeType },
+    body: input.blob,
+    signal: input.signal,
+  });
+  const parsed: unknown = await response.json().catch(() => undefined);
+
+  if (!response.ok) {
+    if (response.status === 404) forgetAudioStorageMode();
+    if (isApiErrorBody(parsed)) throw new ApiRequestError(parsed);
+    // 413 d'un proxy placé devant l'application, sans notre corps d'erreur.
+    if (response.status === 413) throw tooLarge();
+    throw new Error(`L'envoi a répondu ${response.status} sans corps exploitable.`);
+  }
+
+  // Une réponse 200 qui ne vient pas de notre route ne doit pas faire passer le
+  // segment pour envoyé.
+  const expected = `local:${pathname}`;
+  if ((parsed as { blobUrl?: unknown } | null | undefined)?.blobUrl !== expected) {
+    throw new Error("L'envoi a répondu sans la référence attendue.");
+  }
+  return expected;
+}
+
+/**
+ * Stockage Vercel : téléverse un segment directement vers Vercel Blob via le handshake de jeton
  * de `@vercel/blob/client`. Renvoie l'URL du blob, à transmettre telle quelle
  * à `transcribeSegment` — jamais le binaire lui-même par la suite (skill
- * audio-web + api.ts : l'audio ne transite jamais par une route API).
+ * audio-web + api.ts : sur Vercel, l'audio ne transite jamais par une route API).
  *
  * Le blob est privé (architecture.md : « Blob privé, non énumérable ») :
  * l'accès en lecture par le pipeline de transcription se fait côté serveur,
@@ -53,7 +114,7 @@ export function blobPathnameFor(noteId: string, seq: number): string {
  * jeton, qui va donc au bout ; il est transmis au `PUT` de l'audio, qui ne part
  * pas si le signal est déjà déclenché (voir cancel-upload.test.ts).
  */
-export async function uploadSegmentBlob(input: SegmentUploadInput): Promise<string> {
+async function uploadSegmentToVercel(input: SegmentUploadInput): Promise<string> {
   const payload: UploadTokenPayload = {
     noteId: input.noteId,
     seq: input.seq,
@@ -76,16 +137,6 @@ export interface SegmentTranscribeInput {
   mimeType: string;
   lang: LangSetting;
   signal?: AbortSignal;
-}
-
-function looksLikeApiErrorBody(value: unknown): value is ApiErrorBody {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Partial<ApiErrorBody>;
-  return (
-    typeof candidate.error === "string" &&
-    typeof candidate.message === "string" &&
-    typeof candidate.retryable === "boolean"
-  );
 }
 
 /**
@@ -120,7 +171,7 @@ export async function transcribeSegmentBlob(
 
   if (!response.ok) {
     const parsed: unknown = await response.json().catch(() => undefined);
-    if (looksLikeApiErrorBody(parsed)) {
+    if (isApiErrorBody(parsed)) {
       throw new ApiRequestError(parsed);
     }
     throw new Error(`/api/transcribe a répondu ${response.status} sans corps exploitable.`);
