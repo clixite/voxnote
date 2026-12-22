@@ -80,21 +80,6 @@
     --rec: #c02626;
     --on-rec: #ffffff;
   }
-
-  /*
-   * Passerelle pour les composants encore écrits pour le sombre (aujourd'hui
-   * `DeleteNoteAction`) : leurs teintes claires deviennent foncées, sinon le
-   * texte disparaît sur fond blanc. À retirer quand ils utiliseront les tokens.
-   */
-  :root:has([data-themed]) .dark-bridge {
-    --color-red-100: #7f1d1d;
-    --color-red-200: #7f1d1d;
-    --color-red-300: #9b1c1c;
-    --color-red-400: #c02626;
-    --color-slate-100: #101828;
-    --color-slate-200: #1d2939;
-    --color-slate-500: #727c8c;
-  }
 }
 
 /* ---------- Tokens exposés à Tailwind ---------- */

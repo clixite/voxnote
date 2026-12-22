@@ -64,7 +64,7 @@ export default function NoteListItem({
       <div
         role="group"
         aria-label={`Suppression : ${title}`}
-        className="dark-bridge border-line flex flex-col gap-2 border-t p-2"
+        className="border-line flex flex-col gap-2 border-t p-2"
       >
         {pendingDeletion && (
           <p className="notice tone-warn">
@@ -79,11 +79,7 @@ export default function NoteListItem({
             Suppression impossible tant que l&apos;enregistrement continue dans un autre onglet.
           </p>
         ) : (
-          // Au repos, l'action irréversible reste discrète : elle ne doit pas
-          // concurrencer l'ouverture de la note.
-          <div className="flex flex-col [&>button]:self-end [&>button]:border-transparent">
-            <DeleteNoteAction noteId={note.id} onDelete={onDelete} onDeleted={onDeleted} />
-          </div>
+          <DeleteNoteAction noteId={note.id} onDelete={onDelete} onDeleted={onDeleted} />
         )}
       </div>
     </li>

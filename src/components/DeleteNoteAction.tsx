@@ -52,7 +52,7 @@ export default function DeleteNoteAction({ noteId, onDelete, onDeleted }: Delete
       <button
         type="button"
         onClick={() => setPhase("confirming")}
-        className="min-h-14 rounded-full border border-red-500/60 px-4 py-2 text-sm font-medium text-red-300 transition hover:bg-red-500/10"
+        className="btn text-danger hover:bg-danger-soft self-end"
       >
         Supprimer cette note
       </button>
@@ -63,14 +63,14 @@ export default function DeleteNoteAction({ noteId, onDelete, onDeleted }: Delete
     return (
       <div
         role="alert"
-        className="flex flex-col gap-3 rounded-lg border border-red-500/60 bg-red-500/10 px-4 py-3 text-sm text-red-200"
+        className="notice tone-danger gap-3"
       >
         <p>
           <span className="font-semibold">Erreur : </span>
           {errorMessage}
         </p>
         {!maybeDeleted && (
-          <p className="text-red-300/90">
+          <p>
             Rien n&apos;a été supprimé : la note et son audio restent intacts.
           </p>
         )}
@@ -78,14 +78,14 @@ export default function DeleteNoteAction({ noteId, onDelete, onDeleted }: Delete
           <button
             type="button"
             onClick={handleConfirm}
-            className="min-h-14 rounded-full border border-red-400 px-4 py-2 text-sm font-medium text-red-100 hover:bg-red-500/20"
+            className="btn bg-danger text-danger-soft"
           >
             Réessayer
           </button>
           <button
             type="button"
             onClick={() => setPhase("idle")}
-            className="min-h-14 rounded-full border border-slate-500 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-slate-500/10"
+            className="btn btn-secondary"
           >
             {maybeDeleted ? "Fermer" : "Annuler"}
           </button>
@@ -97,19 +97,19 @@ export default function DeleteNoteAction({ noteId, onDelete, onDeleted }: Delete
   // "confirming" ou "deleting"
   const isDeleting = phase === "deleting";
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-red-500/60 bg-red-500/10 px-4 py-4 text-sm text-red-200">
+    <div className="notice tone-danger gap-3 py-4">
       <p>
         <strong className="font-semibold">Supprimer définitivement cette note ?</strong>{" "}
         L&apos;audio (sur le serveur) et le texte (sur cet appareil) seront
         effacés. Cette action est irréversible.
       </p>
       {/* Toujours présente : une région ajoutée déjà remplie n'est pas annoncée. */}
-      <p role="status" className="flex items-center gap-2 font-medium text-slate-100 empty:hidden">
+      <p role="status" className="text-ink flex items-center gap-2 font-medium empty:hidden">
         {isDeleting && (
           <>
             <span
               aria-hidden="true"
-              className="size-4 shrink-0 rounded-full border-2 border-slate-100 border-t-transparent motion-safe:animate-spin"
+              className="size-4 shrink-0 rounded-full border-2 border-ink border-t-transparent motion-safe:animate-spin"
             />
             Suppression en cours. Cela peut prendre quelques secondes : garde VoxNote ouverte.
           </>
@@ -120,7 +120,7 @@ export default function DeleteNoteAction({ noteId, onDelete, onDeleted }: Delete
           type="button"
           onClick={handleConfirm}
           disabled={isDeleting}
-          className="min-h-14 rounded-full bg-red-600 px-4 py-2 text-sm font-medium text-white transition disabled:cursor-not-allowed disabled:opacity-60"
+          className="btn bg-danger text-danger-soft"
         >
           {isDeleting ? "Suppression…" : "Confirmer la suppression"}
         </button>
@@ -128,7 +128,7 @@ export default function DeleteNoteAction({ noteId, onDelete, onDeleted }: Delete
           type="button"
           onClick={() => setPhase("idle")}
           disabled={isDeleting}
-          className="min-h-14 rounded-full border border-slate-500 px-4 py-2 text-sm font-medium text-slate-200 transition hover:bg-slate-500/10 disabled:cursor-not-allowed disabled:opacity-60"
+          className="btn btn-secondary"
         >
           Annuler
         </button>
