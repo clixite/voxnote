@@ -203,6 +203,30 @@ export function createIndexedDbNoteStore(
       return updated;
     },
 
+    async updateNoteWith(
+      id: string,
+      decide: (current: Note) => Partial<Omit<Note, "id">> | null,
+    ): Promise<Note | undefined> {
+      const db = await getDb();
+      // Aucun `await` entre `get` et `put` hors des requêtes de la transaction :
+      // `decide` est synchrone, sinon IndexedDB la clôturerait sous nos pieds.
+      const tx = db.transaction("notes", "readwrite");
+      const existing = await tx.store.get(id);
+      const patch = existing ? decide({ ...existing }) : null;
+      if (!existing || !patch) {
+        await tx.done;
+        return existing;
+      }
+      const updated: Note = {
+        ...existing,
+        ...patch,
+        id: existing.id,
+        updatedAt: patch.updatedAt ?? Date.now(),
+      };
+      await Promise.all([tx.store.put(updated), tx.done]);
+      return updated;
+    },
+
     async deleteNote(id: string): Promise<void> {
       const db = await getDb();
       const tx = db.transaction(
@@ -233,10 +257,6 @@ export function createIndexedDbNoteStore(
 
     async appendSegment(input: AppendSegmentInput): Promise<Segment> {
       const db = await getDb();
-      const note = await db.get("notes", input.noteId);
-      if (!note) {
-        throw new NoteNotFoundError(input.noteId);
-      }
       const stored: StoredSegment = {
         id: crypto.randomUUID(),
         noteId: input.noteId,
@@ -249,8 +269,17 @@ export function createIndexedDbNoteStore(
         ...(input.silent ? { silent: true } : {}),
         insertedAt: nextInsertedAt(),
       };
+      // Existence de la note et écriture de l'audio dans UNE transaction : sinon
+      // une suppression intercalée laisserait un segment orphelin sur l'appareil.
+      const tx = db.transaction(["notes", "segments"], "readwrite");
+      if ((await tx.objectStore("notes").count(input.noteId)) === 0) {
+        await tx.done;
+        throw new NoteNotFoundError(input.noteId);
+      }
       try {
-        await db.add("segments", stored);
+        // Les deux ensemble : un `add` refusé avorte la transaction, et un
+        // `tx.done` non observé deviendrait un rejet non géré.
+        await Promise.all([tx.objectStore("segments").add(stored), tx.done]);
       } catch (err) {
         if (isConstraintError(err)) {
           throw new DuplicateSegmentSeqError(input.noteId, input.seq);

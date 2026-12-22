@@ -109,6 +109,26 @@ export function createMemoryNoteStore(
       return { ...updated };
     },
 
+    async updateNoteWith(
+      id: string,
+      decide: (current: Note) => Partial<Omit<Note, "id">> | null,
+    ): Promise<Note | undefined> {
+      // Aucun `await` de la lecture à l'écriture (voir `updateNote`). La copie
+      // empêche `decide` de modifier la note sans passer par le patch.
+      const existing = notes.get(id);
+      if (!existing) return undefined;
+      const patch = decide(structuredClone(existing));
+      if (!patch) return { ...existing };
+      const updated: Note = {
+        ...existing,
+        ...patch,
+        id: existing.id,
+        updatedAt: patch.updatedAt ?? Date.now(),
+      };
+      notes.set(id, updated);
+      return { ...updated };
+    },
+
     async deleteNote(id: string): Promise<void> {
       // Instantané pré-suppression : permet un rollback complet si une étape
       // échoue en cours de route (voir `hooks.failDeleteNoteAt`), pour rester

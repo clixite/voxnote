@@ -139,6 +139,94 @@ describe.each(implementations)("NoteStore — %s", (_name, createStore) => {
     await expect(store.getNote(note.id)).resolves.toBeUndefined();
   });
 
+  it("updateNoteWith décide sur l'état présent au moment d'écrire", async () => {
+    const store = createStore();
+    const note = await store.createNote({ lang: "fr" });
+    await store.updateNote(note.id, { updatedAt: 1 });
+
+    // Aucun `await` entre les deux : la correction part en premier.
+    const [, result] = await Promise.all([
+      store.updateNote(note.id, { text: "Ma correction", textEdited: true, updatedAt: 1 }),
+      store.updateNoteWith(note.id, (current) =>
+        current.textEdited ? { status: "done" } : { status: "done", text: "machine" },
+      ),
+    ]);
+
+    expect(result).toMatchObject({ status: "done", text: "Ma correction" });
+    expect(result?.updatedAt).toBeGreaterThan(1);
+    await expect(store.getNote(note.id)).resolves.toEqual(result);
+  });
+
+  it("deux updateNoteWith concurrents se voient l'un l'autre", async () => {
+    const store = createStore();
+    const note = await store.createNote({ lang: "fr" });
+    const increment = () =>
+      store.updateNoteWith(note.id, (current) => ({ durationMs: current.durationMs + 1 }));
+
+    await Promise.all([increment(), increment(), increment()]);
+
+    expect((await store.getNote(note.id))?.durationMs).toBe(3);
+  });
+
+  it("updateNoteWith : `null` renonce sans écrire, même si la note reçue a été modifiée", async () => {
+    const store = createStore();
+    const note = await store.createNote({ lang: "fr" });
+    const before = await store.updateNote(note.id, { updatedAt: 1 });
+
+    const result = await store.updateNoteWith(note.id, (current) => {
+      current.title = "modifié en douce";
+      return null;
+    });
+
+    expect(result).toEqual(before);
+    await expect(store.getNote(note.id)).resolves.toEqual(before);
+  });
+
+  it("updateNoteWith sur une note absente résout undefined sans appeler decide", async () => {
+    const store = createStore();
+    let calls = 0;
+
+    const result = await store.updateNoteWith("absente", () => {
+      calls += 1;
+      return { status: "done" };
+    });
+
+    expect(result).toBeUndefined();
+    expect(calls).toBe(0);
+    await expect(store.listNotes()).resolves.toEqual([]);
+  });
+
+  it("updateNoteWith propage l'erreur de decide sans rien écrire", async () => {
+    const store = createStore();
+    const note = await store.createNote({ lang: "fr" });
+
+    await expect(
+      store.updateNoteWith(note.id, () => {
+        throw new Error("décision impossible");
+      }),
+    ).rejects.toThrow("décision impossible");
+    await expect(store.getNote(note.id)).resolves.toEqual(note);
+  });
+
+  it("un appendSegment concurrent d'un deleteNote ne laisse pas d'audio orphelin", async () => {
+    const store = createStore();
+    const note = await store.createNote({ lang: "fr" });
+
+    await Promise.allSettled([
+      store.appendSegment({
+        noteId: note.id,
+        seq: 0,
+        blob: new Blob(["x"]),
+        mimeType: "audio/webm",
+        durationMs: 1000,
+      }),
+      store.deleteNote(note.id),
+    ]);
+
+    await expect(store.listSegments(note.id)).resolves.toEqual([]);
+    await expect(store.listPendingSegments()).resolves.toEqual([]);
+  });
+
   it("deux updateSegment concurrents sur des champs différents survivent tous les deux", async () => {
     const store = createStore();
     const note = await store.createNote({ lang: "fr" });
