@@ -28,6 +28,7 @@ import OtherTabNotice from "./OtherTabNotice";
 import PauseResumeButton from "./PauseResumeButton";
 import RecordButton from "./RecordButton";
 import ResumeNotice, { type ResumeNoticeInfo } from "./ResumeNotice";
+import SilenceAlert from "./SilenceAlert";
 import SourceSelector, { SOURCE_LABELS } from "./SourceSelector";
 import TimerDisplay from "./TimerDisplay";
 import UploadQueueSection, { useSharedUploadQueue } from "./UploadQueueSection";
@@ -414,6 +415,8 @@ export default function RecorderScreen(props: RecorderScreenProps) {
         </p>
       )}
 
+      <SilenceAlert silentInputs={recorder.silentInputs} mixed={source === "both"} />
+
       {recorder.availableSources.length > 1 &&
         (isSessionActive ? (
           <p className="text-sm text-slate-300">Source : {SOURCE_LABELS[source]}</p>
@@ -445,6 +448,13 @@ export default function RecorderScreen(props: RecorderScreenProps) {
         <p data-testid="segment-status" className="text-sm text-slate-400">
           {recorder.segmentCount} segment{segmentsPlural ? "s" : ""} enregistré
           {segmentsPlural ? "s" : ""} et sauvegardé{segmentsPlural ? "s" : ""}.
+        </p>
+      )}
+
+      {recorder.silentSegmentCount > 0 && (
+        <p className="notice tone-warn">
+          Aucun son détecté sur {recorder.silentSegmentCount} passage
+          {recorder.silentSegmentCount > 1 ? "s" : ""}. L&apos;audio est conservé.
         </p>
       )}
 

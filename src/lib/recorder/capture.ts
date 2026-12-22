@@ -36,6 +36,8 @@ export type InputLostListener = (lost: CaptureInput, remaining: CaptureInput[]) 
 export interface CaptureSession {
   /** Le flux à enregistrer, et à mesurer par le VU-mètre. */
   stream: MediaStream;
+  /** Chaque entrée avant mélange, pour savoir laquelle est muette. */
+  inputs: Partial<Record<CaptureInput, MediaStream>>;
   /**
    * Signale une entrée coupée de l'extérieur (partage arrêté depuis le
    * navigateur, micro débranché), y compris si c'est arrivé avant l'abonnement.
@@ -147,6 +149,7 @@ function createSession(
 
   return {
     stream,
+    inputs,
     onInputLost(next) {
       listener = next;
       const gone = names.filter((name) =>
@@ -218,7 +221,8 @@ export async function openCapture(
     const display = await openDisplayStream();
     const audioOnly = new MediaStream(display.getAudioTracks());
     // La session détient tout le partage, vidéo comprise.
-    return createSession(audioOnly, { system: display }, () => {});
+    const session = createSession(audioOnly, { system: display }, () => {});
+    return { ...session, inputs: { system: audioOnly } };
   }
   const mic = await openMic(deps);
   return createSession(mic, { mic }, () => {});

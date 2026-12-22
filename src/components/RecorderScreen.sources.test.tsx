@@ -26,7 +26,7 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-function setup(options: { audio?: boolean } = {}) {
+function setup(options: { audio?: boolean; level?: number } = {}) {
   const display = createFakeDisplayStream(options);
   restore = installFakeMediaDevices({ getDisplayMedia: async () => display.stream });
   const micTrack = createFakeTrack();
@@ -41,7 +41,7 @@ function setup(options: { audio?: boolean } = {}) {
         new FakeMediaRecorder(stream, o) as unknown as MediaRecorder
       }
       createAudioContext={() => {
-        const context = new FakeAudioContext();
+        const context = new FakeAudioContext(() => options.level ?? 0.2);
         contexts.push(context);
         return context as unknown as AudioContext;
       }}
@@ -95,8 +95,17 @@ describe("RecorderScreen — sources", () => {
     await record();
     const [mix] = contexts;
     expect(recorded()).toBe(mix!.destination);
-    await waitFor(() => expect(contexts.at(-1)?.sources).toEqual([mix!.destination]));
+    await waitFor(() => expect(contexts.at(-1)?.sources[0]).toBe(mix!.destination));
   });
+
+  it("partage muet : l'écran le signale dans les premières secondes", async () => {
+    setup({ level: 0 });
+    await choose("Son de l'ordinateur");
+    await record();
+    expect(await screen.findByRole("alert", {}, { timeout: 4500 })).toHaveTextContent(
+      /aucun son ne vient de l'ordinateur/i,
+    );
+  }, 10_000);
 
   it("partage sans son : message explicite, aucune note créée", async () => {
     const { store } = setup({ audio: false });

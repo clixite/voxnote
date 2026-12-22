@@ -53,6 +53,7 @@ import {
 } from "./errors";
 import { transition, type RecorderState } from "./machine";
 import { pickSupportedMimeType, type IsTypeSupportedFn } from "./mime-types";
+import type { SegmentActivity } from "./silence";
 
 /** Tentatives d'écriture d'un segment avant d'abandonner (1 essai + 2 reprises). */
 const PERSIST_MAX_ATTEMPTS = 3;
@@ -74,6 +75,8 @@ export interface RecorderEngineOptions {
   mimeType?: string;
   isTypeSupported?: IsTypeSupportedFn;
   createMediaRecorder?: CreateMediaRecorderFn;
+  /** Ce qu'on a entendu pendant chaque segment. Absent : aucun n'est marqué muet. */
+  activity?: SegmentActivity;
   /** Horloge injectable pour les tests. Défaut : `Date.now`. */
   now?: () => number;
 }
@@ -82,6 +85,8 @@ export interface RecorderEngineSnapshot {
   state: RecorderState;
   /** Nombre de segments fermés et persistés (le segment en cours n'est pas compté). */
   segmentCount: number;
+  /** Parmi eux, ceux où aucun son n'a été détecté. */
+  silentSegmentCount: number;
   /** Durée cumulée hors pause, en millisecondes, segment en cours inclus. */
   elapsedMs: number;
   error?: RecorderError;
@@ -108,7 +113,9 @@ export class RecorderEngine {
 
   private state: RecorderState = "idle";
   private mimeType: string | undefined;
+  private readonly activity: SegmentActivity | undefined;
   private nextSeq = 0;
+  private silentCount = 0;
   private accumulatedMs = 0;
   private lastError: RecorderError | undefined;
 
@@ -138,6 +145,7 @@ export class RecorderEngine {
       options.isTypeSupported ?? ((type: string) => MediaRecorder.isTypeSupported(type));
     this.createMediaRecorder = options.createMediaRecorder ?? defaultCreateMediaRecorder;
     this.now = options.now ?? (() => Date.now());
+    this.activity = options.activity;
   }
 
   getSnapshot(): RecorderEngineSnapshot {
@@ -192,6 +200,7 @@ export class RecorderEngine {
       const existingSegments = await this.store.listSegments(this.noteId);
       this.nextSeq = existingSegments.reduce((max, s) => Math.max(max, s.seq + 1), 0);
       this.accumulatedMs = existingSegments.reduce((sum, s) => sum + s.durationMs, 0);
+      this.silentCount = existingSegments.filter((s) => s.silent).length;
 
       this.state = startedState;
       this.lastError = undefined;
@@ -316,6 +325,7 @@ export class RecorderEngine {
       this.cappedThisCycle = cycleBudget >= remaining;
       this.cycleChunks = [];
       this.cycleStartedAt = this.now();
+      this.activity?.begin(this.cycleStartedAt);
 
       const recorder = this.createMediaRecorder(this.stream, { mimeType: this.mimeType! });
       recorder.ondataavailable = (event: BlobEvent) => {
@@ -395,7 +405,9 @@ export class RecorderEngine {
     const recorder = this.currentRecorder;
     if (!recorder) return;
 
-    const durationMs = Math.max(0, this.now() - this.cycleStartedAt);
+    const closedAt = this.now();
+    const durationMs = Math.max(0, closedAt - this.cycleStartedAt);
+    const silent = this.activity?.isSilent(closedAt) ?? false;
     // Peut lever (MediaRecorder en erreur matérielle) : currentRecorder et
     // cycleChunks restent intacts, rien n'est perdu ni marqué comme fermé.
     await this.stopRecorderAndFlush(recorder);
@@ -406,7 +418,8 @@ export class RecorderEngine {
     // Peut lever `storageFullError()` après plusieurs essais : le blob assemblé
     // ci-dessus n'est référencé que par cette variable locale et par
     // `this.cycleChunks`, qui n'est vidé qu'après le `return` ci-dessous.
-    await this.persistSegment(seq, blob, durationMs);
+    const segmentId = await this.persistSegment(seq, blob, durationMs);
+    if (silent) await this.markSilent(segmentId);
 
     this.currentRecorder = undefined;
     this.cycleChunks = [];
@@ -437,17 +450,17 @@ export class RecorderEngine {
    *   transitoire : quelques essais immédiats (`PERSIST_MAX_ATTEMPTS`) avant
    *   d'abandonner sur `storageFullError()`, générique et actionnable.
    */
-  private async persistSegment(seq: number, blob: Blob, durationMs: number): Promise<void> {
+  private async persistSegment(seq: number, blob: Blob, durationMs: number): Promise<string> {
     for (let attempt = 1; attempt <= PERSIST_MAX_ATTEMPTS; attempt += 1) {
       try {
-        await this.store.appendSegment({
+        const segment = await this.store.appendSegment({
           noteId: this.noteId,
           seq,
           blob,
           mimeType: this.mimeType!,
           durationMs,
         });
-        return;
+        return segment.id;
       } catch (rawError) {
         const fatal = nonRetryableStoreError(rawError);
         if (fatal) throw fatal;
@@ -456,6 +469,20 @@ export class RecorderEngine {
       }
     }
     throw storageFullError();
+  }
+
+  /**
+   * Écrit avant tout `emit()`, donc avant que l'écran ne réveille la file. Un
+   * échec laisse le segment non marqué : il sera transcrit, ce qui est le
+   * défaut sans risque.
+   */
+  private async markSilent(segmentId: string): Promise<void> {
+    try {
+      await this.store.updateSegment(segmentId, { silent: true });
+      this.silentCount += 1;
+    } catch {
+      // Voir ci-dessus.
+    }
   }
 
   private stopRecorderAndFlush(recorder: MediaRecorder): Promise<void> {
@@ -481,6 +508,7 @@ export class RecorderEngine {
     return {
       state: this.state,
       segmentCount: this.nextSeq,
+      silentSegmentCount: this.silentCount,
       elapsedMs: this.accumulatedMs + liveMs,
       error: this.lastError,
     };

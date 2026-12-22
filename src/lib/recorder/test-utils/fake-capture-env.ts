@@ -12,9 +12,19 @@ export class FakeAudioContext {
   readonly destination = createFakeMediaStream();
   private readonly gainNodes: Array<{ gain: { value: number } }> = [];
 
+  /**
+   * `levelOf` donne l'amplitude (0..1) qu'un analyseur lit sur un flux ; par
+   * défaut, un son franc.
+   */
+  constructor(private readonly levelOf: (stream: MediaStream) => number = () => 0.2) {}
+
   createMediaStreamSource(stream: MediaStream) {
     this.sources.push(stream);
-    return { connect() {} };
+    return {
+      connect(node: unknown) {
+        (node as { input?: MediaStream }).input = stream;
+      },
+    };
   }
   createGain() {
     const node = { gain: { value: 1 }, connect() {} };
@@ -28,7 +38,14 @@ export class FakeAudioContext {
     return { stream: this.destination };
   }
   createAnalyser() {
-    return { fftSize: 512, getByteTimeDomainData() {} };
+    const levelOf = this.levelOf;
+    return {
+      fftSize: 2048,
+      input: undefined as MediaStream | undefined,
+      getFloatTimeDomainData(data: Float32Array) {
+        data.fill(this.input ? levelOf(this.input) : 0);
+      },
+    };
   }
   async resume() {
     this.state = "running";

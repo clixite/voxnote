@@ -33,7 +33,8 @@ import {
   type RecorderErrorCode,
 } from "@/lib/recorder/errors";
 import { pickSupportedMimeType, type IsTypeSupportedFn } from "@/lib/recorder/mime-types";
-import { computeNormalizedLevel } from "@/lib/recorder/vu-meter";
+import { SegmentActivity, SilenceDetector } from "@/lib/recorder/silence";
+import { createLevelReader } from "@/lib/recorder/vu-meter";
 import type { LangSetting, NoteStore } from "@/types/notes";
 
 export type GetUserMediaFn = (constraints: MediaStreamConstraints) => Promise<MediaStream>;
@@ -75,6 +76,8 @@ export interface UseRecorderResult {
   noteId: string | undefined;
   /** Nombre de segments déjà fermés et persistés. */
   segmentCount: number;
+  /** Segments où aucun son n'a été détecté. */
+  silentSegmentCount: number;
   /** Durée cumulée hors pause, en millisecondes. */
   elapsedMs: number;
   /** Message d'erreur en français, prêt à afficher tel quel. */
@@ -89,6 +92,8 @@ export interface UseRecorderResult {
   mimeTypeSupported: boolean;
   /** Niveau sonore normalisé (0..1) pour un VU-mètre ; 0 si non disponible. */
   level: number;
+  /** Entrées muettes depuis trop longtemps ; vide hors enregistrement. */
+  silentInputs: readonly CaptureInput[];
   /** Sources que ce navigateur sait réellement capter. */
   availableSources: readonly RecordingSource[];
   /** `true` pendant la demande d'accès (fenêtre de partage, permission micro). */
@@ -115,6 +120,10 @@ const MIC_ONLY: readonly RecordingSource[] = ["mic"];
 const ALL_SOURCES: readonly RecordingSource[] = ["mic", "system", "both"];
 const subscribeNever = () => () => {};
 
+/** Un minuteur et non `requestAnimationFrame`, qui s'arrête quand l'onglet est masqué. */
+const LEVEL_INTERVAL_MS = 100;
+const NO_INPUT: readonly CaptureInput[] = [];
+
 function lostInputNotice(lost: CaptureInput, remaining: CaptureInput[]): string {
   const what = lost === "system" ? "Le partage du son de l'ordinateur a été arrêté" : "Le micro a été coupé";
   if (remaining.length === 0) {
@@ -124,7 +133,12 @@ function lostInputNotice(lost: CaptureInput, remaining: CaptureInput[]): string 
   return `${what}. L'enregistrement continue avec ${rest} seulement.`;
 }
 
-const EMPTY_SNAPSHOT: RecorderEngineSnapshot = { state: "idle", segmentCount: 0, elapsedMs: 0 };
+const EMPTY_SNAPSHOT: RecorderEngineSnapshot = {
+  state: "idle",
+  segmentCount: 0,
+  silentSegmentCount: 0,
+  elapsedMs: 0,
+};
 
 function defaultGetUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream> {
   return navigator.mediaDevices.getUserMedia(constraints);
@@ -140,8 +154,8 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
   const engineRef = useRef<RecorderEngine | null>(null);
   const captureRef = useRef<CaptureSession | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
-  const analyserRef = useRef<AnalyserNode | null>(null);
-  const rafRef = useRef<number | null>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const detectorRef = useRef<SilenceDetector | null>(null);
   // Incrémenté à chaque `start()` et au démontage : un démarrage dont le numéro
   // n'est plus courant n'a plus personne pour l'arrêter et doit renoncer.
   const startGenerationRef = useRef(0);
@@ -152,6 +166,7 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
   const [errorCode, setErrorCode] = useState<RecorderErrorCode | undefined>(undefined);
   const [mimeTypeSupported, setMimeTypeSupported] = useState(true);
   const [level, setLevel] = useState(0);
+  const [silentInputs, setSilentInputs] = useState<readonly CaptureInput[]>(NO_INPUT);
   const [isStarting, setIsStarting] = useState(false);
   const [sourceNotice, setSourceNotice] = useState<string | undefined>(undefined);
   // Lu côté client seulement : le rendu serveur ne propose que le micro.
@@ -170,12 +185,14 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
     [options.isTypeSupported],
   );
 
+  const now = useMemo<() => number>(() => options.now ?? (() => Date.now()), [options.now]);
+
   const stopVuMeter = useCallback(() => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
+    if (timerRef.current !== null) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
     }
-    analyserRef.current = null;
+    detectorRef.current = null;
     const ctx = audioContextRef.current;
     audioContextRef.current = null;
     // Pas de setLevel(0) ici : cette fonction est appelée depuis un effet
@@ -195,7 +212,7 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
   );
 
   const startVuMeter = useCallback(
-    async (stream: MediaStream) => {
+    async (capture: CaptureSession, activity: SegmentActivity) => {
       if (!createAudioContext) return; // VU-mètre indisponible : dégradation silencieuse, hors périmètre bloquant
 
       try {
@@ -211,24 +228,44 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
         }
         // Arrêté entre-temps : ne pas lancer une boucle que plus rien n'annulerait.
         if (audioContextRef.current !== ctx) return;
-        const source = ctx.createMediaStreamSource(stream);
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 512;
-        source.connect(analyser);
-        analyserRef.current = analyser;
-
-        const data = new Uint8Array(analyser.fftSize);
-        const tick = () => {
-          analyser.getByteTimeDomainData(data);
-          setLevel(computeNormalizedLevel(data));
-          rafRef.current = requestAnimationFrame(tick);
+        const listen = (stream: MediaStream) => {
+          const analyser = ctx.createAnalyser();
+          ctx.createMediaStreamSource(stream).connect(analyser);
+          return createLevelReader(analyser);
         };
-        rafRef.current = requestAnimationFrame(tick);
+        const readRecorded = listen(capture.stream);
+        const names = Object.keys(capture.inputs) as CaptureInput[];
+        // Une seule entrée : c'est le flux enregistré, inutile de l'écouter deux fois.
+        const readers = names.map((name) => ({
+          name,
+          read: names.length > 1 ? listen(capture.inputs[name]!) : undefined,
+        }));
+        const detector = new SilenceDetector(names);
+        detectorRef.current = detector;
+
+        const tick = () => {
+          // Un contexte suspendu lit des zéros : ce n'est pas une mesure.
+          if (ctx.state !== "running") return;
+          const recorded = readRecorded();
+          const at = now();
+          setLevel(recorded.current);
+          activity.sample(recorded.peak, at);
+          if (engineRef.current?.getSnapshot().state !== "recording") {
+            detector.interrupt();
+          } else {
+            for (const { name, read } of readers) {
+              detector.sample(name, (read ? read() : recorded).peak, at);
+            }
+          }
+          const next = detector.silentInputs();
+          setSilentInputs((previous) => (previous.join() === next.join() ? previous : next));
+        };
+        timerRef.current = setInterval(tick, LEVEL_INTERVAL_MS);
       } catch {
         // Le VU-mètre est un bonus visuel : son échec ne doit jamais bloquer l'enregistrement.
       }
     },
-    [createAudioContext],
+    [createAudioContext, now],
   );
 
   const resumeAudioContext = useCallback(async () => {
@@ -274,6 +311,7 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
       setErrorCode(undefined);
       setMimeTypeSupported(true);
       setSourceNotice(undefined);
+      setSilentInputs(NO_INPUT);
 
       // Vérifié avant toute demande de permission : inutile de faire prompter
       // le micro sur un navigateur qui ne pourra de toute façon rien enregistrer.
@@ -347,7 +385,9 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
       }
       setNoteId(recordingNoteId);
 
+      const activity = new SegmentActivity();
       const engine = new RecorderEngine({
+        activity,
         store,
         noteId: recordingNoteId,
         stream,
@@ -395,9 +435,10 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
       capture.onInputLost((lost, remaining) => {
         if (captureRef.current !== capture) return;
         setSourceNotice(lostInputNotice(lost, remaining));
+        detectorRef.current?.remove(lost);
         if (remaining.length === 0) void engine.stop().catch(() => {});
       });
-      void startVuMeter(stream);
+      void startVuMeter(capture, activity);
     },
     [
       getUserMedia,
@@ -483,11 +524,13 @@ export function useRecorder(options: UseRecorderOptions): UseRecorderResult {
     state: snapshot.state,
     noteId,
     segmentCount: snapshot.segmentCount,
+    silentSegmentCount: snapshot.silentSegmentCount,
     elapsedMs: snapshot.elapsedMs,
     errorMessage,
     errorCode,
     mimeTypeSupported,
     level: isTerminal ? 0 : level,
+    silentInputs: snapshot.state === "recording" ? silentInputs : NO_INPUT,
     availableSources: systemAudioSupported ? ALL_SOURCES : MIC_ONLY,
     isStarting,
     sourceNotice,
